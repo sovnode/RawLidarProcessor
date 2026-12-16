@@ -11,6 +11,8 @@ The MIT license in `LICENSE` applies only to original LidarCamera360 material in
 | Sophus | Native math dependency | Upstream license retained with the pinned source | Preserve upstream notices in build or release materials. |
 | Vikit | Camera/math dependency used by FAST-LIVO2 | Upstream license retained with the pinned source | Preserve upstream notices in build or release materials. |
 | PCL, Eigen, OpenCV, yaml-cpp, OpenMP, Vulkan SDK | Native build/runtime dependencies | Their own upstream licenses; generated notices under `dist/LidarCamera360/_internal/licenses/` when present | Keep generated notices with redistributed binaries and verify exact versions for each release. |
+| Ray2RCS v1.2.1 (commit `442da7121777bdca8987abf9d57ea68c9ae5d67f`) | RawLidarProcessor export engine (E57, RCS, LAS, PLY, PCD, PTS, XYZ), compiled with `native/rcs_export/` into `rcs_export` by `tools/build_rcs_export.py`. Its source is fetched at build time and not stored in this repository. | MIT, Copyright (c) 2026 Ray2RCS Contributors; [repository](https://github.com/sovnode/Ray2RCS), `LICENSE` at the pinned commit | Preserve the MIT notice with any `rcs_export` binary. `rcs_export` uses Ray2RCS's built-in RCS writer; no Autodesk SDK is included or required. |
+| .NET runtime (10 or newer) | Embedded in the self-contained single-file `rcs_export` | MIT; [dotnet/runtime](https://github.com/dotnet/runtime) `LICENSE.TXT`, with its `THIRD-PARTY-NOTICES.TXT` | Preserve the MIT notice and the runtime's third-party notices with a redistributed `rcs_export`. |
 | jsonschema 4.26.0 | Validates `project.json` and the pose file against the v1 schemas (`raven_app/project_validate.py`) | MIT (`licenses/jsonschema-4.26.0-MIT.txt`) | Preserve the MIT notice. |
 | attrs 26.1.0, referencing 0.37.0, rpds-py 2026.9.1, jsonschema-specifications 2025.9.1 | Dependencies of jsonschema | MIT (`licenses/attrs-26.1.0-MIT.txt`, `licenses/referencing-0.37.0-MIT.txt`, `licenses/rpds-py-2026.9.1-MIT.txt`, `licenses/jsonschema-specifications-2025.9.1-MIT.txt`) | Preserve the MIT notices. |
 | Python packages | Bag I/O, video decoding, numerics, GUI, packaging | Package metadata and license files in the built environment | Keep the generated license directory with the portable distribution. |
@@ -31,6 +33,8 @@ A portable release is an aggregate of separate programs that talk through files 
 | `bin/spirula.exe` | Spirula Studio v2026.10.30, unmodified official binary | GPL-3.0 |
 | `bin/rfdetr-masker.exe` | `native/rfdetr_masker/` | GPL-3.0 |
 | `bin/vulkan_colorizer.exe`, `bin/mola_optimizer.exe` | Project source | MIT |
+| `bin/rcs_export(.exe)` (RawLidarProcessor) | `native/rcs_export/` (MIT) + Ray2RCS (MIT) + .NET runtime (MIT) | MIT |
+| `metal_colorizer` (RawLidarProcessor, macOS) | `native/metal_colorizer/` (project source) | MIT |
 
 `fastlivo2.exe` cannot be relicensed under GPL-3.0 (FAST-LIVO2 is GPL-2.0-only), so it stays a
 separate executable and is never imported or linked by the GPL-3.0 app. `tools/package_app.py`

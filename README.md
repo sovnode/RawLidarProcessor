@@ -1,3 +1,80 @@
+# RawLidarProcessor
+
+RawLidarProcessor is a desktop app and command-line tool that turns a raw **3DMakerPro Eagle Max**
+capture folder into coloured point clouds, without the vendor's RayStudio. A capture folder is
+what the scanner records: `LIDAR_*.bag`, `IMAGE_*.bag` and `calibration/calib.json`.
+
+It runs in three steps:
+
+1. **SLAM:** the native FAST-LIVO2 engine (`fastlivo2`, a separate GPL-2.0 program) builds the map
+   from the LiDAR and IMU. Loop closure is optional.
+2. **Colour:** each point takes its colour from the scanner's four built-in fisheye cameras, only
+   from frames taken near the time the point was scanned. This runs on the GPU: Metal
+   (`metal_colorizer`) on a Mac, Vulkan (`vulkan_colorizer`) on Windows.
+3. **Export:** `rcs_export`, a headless build of the Ray2RCS engine (MIT), writes the chosen
+   formats.
+
+**Output formats:** E57 and RCS (Autodesk ReCap / AutoCAD) by default. LAS, PLY, PCD, PTS and XYZ
+can be turned on. Every run also writes `NAME.report.json` (point count, share of points
+coloured, times, files written). Its working files (map, camera frames, coloured cloud) stay in
+`NAME.work/` for a fast re-export.
+
+**Defaults** (saved per user and changed in the window; the command line overrides them for one
+run): E57 + RCS, metres, origin at the lower-left corner, floor levelled, walls squared, normals
+on, loop closure off, 6 s colour time window, all CPU cores, working files kept.
+
+| Platform | Status |
+|---|---|
+| macOS, Apple Silicon | Working. A 3-minute scan was processed in about 140 s on an Apple M1 Pro. |
+| Windows 10/11 x64 | Build script and instructions written, **not yet run on Windows**. |
+
+Colouring from an Insta360 X6 mounted on the scanner is planned, not built (see
+[docs/INSTA360.md](docs/INSTA360.md)).
+
+### Quick start
+
+macOS (details in [docs/BUILD-MAC.md](docs/BUILD-MAC.md)):
+
+```bash
+brew install cmake ninja eigen yaml-cpp libomp boost flann libusb uv dotnet
+uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt PyQt6 pytest
+tools/build_mac.sh
+.venv/bin/python tools/build_rcs_export.py
+.venv/bin/python -m rawlidarprocessor CAPTURE_FOLDER OUTPUT_FOLDER     # command line
+.venv/bin/python -m rawlidarprocessor                                  # window
+```
+
+Windows (details, expected output and troubleshooting in [docs/BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md)):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_windows.ps1 -CheckOnly
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_windows.ps1
+.venv\Scripts\python.exe -m rawlidarprocessor CAPTURE_FOLDER OUTPUT_FOLDER
+.venv\Scripts\python.exe -m rawlidarprocessor
+```
+
+### Documentation
+
+- [docs/BUILD-MAC.md](docs/BUILD-MAC.md): building and running on a Mac
+- [docs/BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md): building on Windows, verifying on a capture, untested assumptions
+- [docs/INSTA360.md](docs/INSTA360.md): plan for colouring from Insta360 X6 video
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): licenses of FAST-LIVO2, Ray2RCS, .NET, PyQt6 and the rest
+
+The RawLidarProcessor code is in `rawlidarprocessor/`, `raven_app/eagle_cameras.py`,
+`native/metal_colorizer/`, `native/rcs_export/` and the build scripts in `tools/`. Everything else
+comes from LidarCamera360.
+
+---
+
+## Upstream project: LidarCamera360
+
+RawLidarProcessor is built on [LidarCamera360](https://github.com/Everton-Braz/LidarCamera360)
+(MIT). LidarCamera360 provides the SLAM integration, the Vulkan colorizer, the bag readers and the
+calibration tools used here. Its README follows unchanged. Its build instructions
+([docs/BUILD.md](docs/BUILD.md)) describe the packaged LidarCamera360 app. On Windows that package
+is now built with `tools\build_windows.ps1 -LidarCamera360Package`.
+
+
 <div align="center">
 
 # LidarCamera360

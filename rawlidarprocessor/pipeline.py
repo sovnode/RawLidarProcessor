@@ -68,7 +68,7 @@ def find_capture(folder):
 def tool(name):
     """A native helper from bin/ (packaged) or build/native/ (built from source)."""
     filename = name + ('.exe' if os.name == 'nt' else '')
-    for directory in (ROOT / 'bin', ROOT / 'build' / 'native'):
+    for directory in (ROOT / 'bin', ROOT / 'build' / 'native', ROOT / 'build' / 'native' / 'Release'):
         if (directory / filename).is_file():
             return directory / filename
     raise PipelineError(f'{filename} is not built. See docs/BUILD-{"WINDOWS" if os.name == "nt" else "MAC"}.md')
@@ -159,7 +159,7 @@ def export(cloud, output_dir, name, settings, progress=None, cancel=None, log_pa
 
     def on_line(line):
         if line.startswith('PROGRESS '):
-            _, filename, stage, percent = line.split(' ', 3)
+            filename, stage, percent = line[9:].rsplit(' ', 2)  # the file name may hold spaces
             done = formats.index(filename.rsplit('.', 1)[-1]) if '.' in filename else 0
             if progress:
                 progress('export', (done + int(percent) / 100) / len(formats),
