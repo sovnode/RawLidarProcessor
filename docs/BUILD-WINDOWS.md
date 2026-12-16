@@ -335,5 +335,12 @@ Every item below was reasoned from the code, not run. For each one, note in this
     and passes Python code without double quotes (5.1 does not escape them for native programs).
     It has not run under 5.1 or on Windows at all.
 
+13. **Batch processing.** `rawlidarprocessor/batch.py` runs each capture as a child process,
+    stops a child and everything it started with `taskkill /T`, and reads the RAM size with
+    `GlobalMemoryStatusEx` through `ctypes`. Run two captures together
+    (`python -m rawlidarprocessor CAPTURES_FOLDER OUTPUT --jobs 2`), then Cancel a batch in the
+    window and check Task Manager for leftover `python.exe`, `fastlivo2.exe`,
+    `vulkan_colorizer.exe` and `rcs_export.exe`.
+
 When everything here works, update the status line in `README.md` ("Windows build written but
 not yet run") and this file's introduction.

@@ -41,9 +41,13 @@ DEFAULTS = {
     'time_window_s': 6.0,       # a point takes colour only from frames this close to when it was scanned
     'threads': 0,               # 0 = all cores
     'keep_work_files': True,    # SLAM output and the intermediate coloured cloud, for fast re-export
+    'batch_jobs': 0,            # several captures: 0 = automatic, 1 = one at a time, N = up to N at once
     'last_capture_dir': '',
     'last_output_dir': '',
+    'last_capture_dirs': [],    # the window's queue when it holds more than one capture
 }
+#: choices for batch_jobs offered in the window and on the command line
+MAX_BATCH_JOBS = 4
 
 
 def path():
@@ -73,6 +77,9 @@ def load():
         if key == 'formats':
             if isinstance(value, dict):
                 settings[key].update({k: bool(v) for k, v in value.items() if k in FORMATS})
+        elif isinstance(default, list):
+            if isinstance(value, list):
+                settings[key] = [item for item in value if isinstance(item, str)]
         elif isinstance(default, bool):
             if isinstance(value, bool):
                 settings[key] = value
@@ -87,6 +94,8 @@ def load():
         settings['origin'] = DEFAULTS['origin']
     if settings['color_source'] not in COLOR_SOURCES:
         settings['color_source'] = DEFAULTS['color_source']
+    if not 0 <= settings['batch_jobs'] <= MAX_BATCH_JOBS:
+        settings['batch_jobs'] = DEFAULTS['batch_jobs']
     return settings
 
 

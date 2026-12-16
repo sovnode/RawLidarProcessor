@@ -250,3 +250,150 @@ def test_helpers():
     assert gui.human_size(5 * 1024 * 1024) == '5.0 MB'
     assert gui.format_elapsed(75) == '1:15'
     assert gui.format_elapsed(3725) == '1:02:05'
+
+
+# --- several captures --------------------------------------------------------------------------
+from test_rawlidarprocessor_batch import FAKE_CHILD, make_capture  # noqa: E402
+from rawlidarprocessor import batch  # noqa: E402
+
+
+@pytest.fixture
+def fake_child(tmp_path, monkeypatch):
+    import sys
+    script = tmp_path / 'fake_child.py'
+    script.write_text(FAKE_CHILD)
+    (tmp_path / 'gates.log').write_text('')
+    monkeypatch.setenv('FAKE_GATE_LOG', str(tmp_path / 'gates.log'))
+    monkeypatch.setattr(batch, 'child_command',
+                        lambda capture, output, settings_path: [sys.executable, str(script), str(settings_path),
+                                                                str(capture), str(output)])
+
+
+def queue_rows(w):
+    tree = w.queue_tree
+    return [(tree.topLevelItem(i).text(0), tree.topLevelItem(i).text(1)) for i in range(tree.topLevelItemCount())]
+
+
+def test_parent_folder_becomes_a_list_and_persists(window, tmp_path, settings_file):
+    parent = tmp_path / 'day'
+    make_capture(parent, 'a')
+    make_capture(parent, 'b')
+    broken = make_capture(parent, 'c', complete=False)
+    w = window()
+    w.show()
+    w.set_capture(str(parent))
+    assert w.queue_box.isVisible() and not w.capture_edit.isVisible() and not w.stage_row.isVisible()
+    assert queue_rows(w) == [('a', 'Queued'), ('b', 'Queued'), ('c', 'Not a capture')]
+    assert 'missing IMAGE_*.bag' in w.queue_tree.topLevelItem(2).toolTip(1)
+    assert '2 captures to process' in w.capture_status.text() and '1 folder with a problem' in w.capture_status.text()
+    assert w.output_edit.text() == str(parent / 'output')
+    assert w.start_button.isEnabled()
+    saved = json.loads(settings_file.read_text())
+    assert saved['last_capture_dirs'] == [str(parent / 'a'), str(parent / 'b'), str(broken)]
+
+    again = window()  # relaunch: the list comes back
+    assert [row[0] for row in queue_rows(again)] == ['a', 'b', 'c']
+
+    again.queue_tree.topLevelItem(2).setSelected(True)
+    again.remove_selected()
+    assert [row[0] for row in queue_rows(again)] == ['a', 'b']
+    again.queue_tree.topLevelItem(1).setSelected(True)
+    again.remove_selected()   # one left: back to the simple one-capture view
+    assert not again.queue and again.capture_edit.text() == str(parent / 'a') and again.capture is not None
+    assert json.loads(settings_file.read_text())['last_capture_dirs'] == []
+
+
+def test_drops_and_add(window, tmp_path):
+    first = make_capture(tmp_path, 'first')
+    second = make_capture(tmp_path, 'second')
+    third = make_capture(tmp_path, 'third')
+    w = window()
+    w.drop_folders([str(first)])
+    assert w.capture is not None and not w.queue           # one folder: as before
+    w.drop_folders([str(second)])
+    assert w.capture.name == 'second' and not w.queue      # still replaces in the one-capture view
+    w.add_captures([str(first)])
+    assert [row[0] for row in queue_rows(w)] == ['second', 'first']
+    w.drop_folders([str(third), str(first)])               # onto a list: adds, without duplicates
+    assert [row[0] for row in queue_rows(w)] == ['second', 'first', 'third']
+    w.clear_queue()
+    assert not w.queue and w.capture is None and not w.start_button.isEnabled()
+
+
+def test_jobs_setting_persists(window, settings_file):
+    w = window()
+    combo = w.settings_dialog.jobs
+    assert combo.currentData() == 0 and 'On this computer' in w.settings_dialog.jobs_note.text()
+    combo.setCurrentIndex(combo.findData(1))
+    assert json.loads(settings_file.read_text())['batch_jobs'] == 1
+    assert 'one at a time' in w.settings_dialog.jobs_note.text()
+    assert window().settings_dialog.jobs.currentData() == 1
+
+
+def test_batch_run_in_the_window(window, tmp_path, fake_child, app):
+    parent = tmp_path / 'day'
+    for name in ('a_good', 'b_fail', 'c_good'):
+        make_capture(parent, name)
+    make_capture(parent, 'd_broken', complete=False)
+    w = window()
+    w.set_capture(str(parent))
+    w.set_output(str(tmp_path / 'out'), chosen=True)
+    w.start()
+    assert isinstance(w.worker, gui.BatchWorker) and w.cancel_button.isEnabled()
+    assert not w.add_button.isEnabled() and not w.clear_button.isEnabled()
+    assert wait_for(app, lambda: w.worker is None, timeout=30)
+    assert queue_rows(w) == [('a_good', 'Done'), ('b_fail', 'Failed'), ('c_good', 'Done'), ('d_broken', 'Not a capture')]
+    assert 'GPU colorizer failed' in w.queue_tree.topLevelItem(1).toolTip(1)
+    assert w.progress_bar.value() == 1000
+    assert w.message_label.text().startswith('Finished: 2 done, 1 failed, 1 skipped')
+    tree = w.results_tree
+    tops = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+    assert tops[0].text(0).startswith('a_good: Done')
+    assert [tops[0].child(i).text(0) for i in range(tops[0].childCount())] == ['a_good.e57', 'a_good.rcs',
+                                                                                'a_good.report.json']
+    assert tops[1].text(0) == 'b_fail: Failed' or tops[1].text(0).startswith('b_fail: Failed')
+    assert tops[1].child(0).text(0) == 'GPU colorizer failed'
+    assert tops[3].text(0) == 'd_broken: Skipped' and 'missing' in tops[3].child(0).text(0)
+    assert tops[-1].text(0).startswith('batch-') and tops[-1].text(0).endswith('.report.json')
+    assert w.start_button.isEnabled() and w.add_button.isEnabled() and w.reveal_button.isEnabled()
+
+
+def test_batch_cancel_in_the_window(window, tmp_path, fake_child, app):
+    for name in ('slow1', 'slow2', 'slow3'):
+        make_capture(tmp_path / 'day', name)
+    w = window()
+    w.set_capture(str(tmp_path / 'day'))
+    w.set_output(str(tmp_path / 'out'), chosen=True)
+    w.start()
+    assert wait_for(app, lambda: (tmp_path / 'out' / 'slow1.pid').exists(), timeout=20)
+    w.cancel()
+    assert 'stopping every capture' in w.message_label.text()
+    assert wait_for(app, lambda: w.worker is None, timeout=20)
+    assert all(status == 'Cancelled' for _, status in queue_rows(w))
+    assert w.message_label.text().startswith('Cancelled: 0 done, 3 cancelled')
+    assert w.progress_bar.value() == 0
+
+
+def test_capture_fraction():
+    assert gui.capture_fraction('queued', '', None) == 0
+    assert gui.capture_fraction('running', 'slam', None) == 0
+    assert gui.capture_fraction('running', 'color', None) == pytest.approx(0.45)
+    assert gui.capture_fraction('running', 'export', 0.5) == pytest.approx(0.9)
+    assert gui.capture_fraction('failed', 'color', None) == 1
+
+
+def test_batch_results_show_reasons_expanded(window, tmp_path, fake_child, app):
+    parent = tmp_path / 'day'
+    make_capture(parent, 'a_good')
+    make_capture(parent, 'b_fail')
+    make_capture(parent, 'c_broken', complete=False)
+    w = window()
+    w.set_capture(str(parent))
+    w.set_output(str(tmp_path / 'out'), chosen=True)
+    w.start()
+    assert wait_for(app, lambda: w.worker is None, timeout=30)
+    tree = w.results_tree
+    tops = {tree.topLevelItem(i).text(0).split(':')[0]: tree.topLevelItem(i) for i in range(tree.topLevelItemCount())}
+    for name in ('b_fail', 'c_broken'):
+        assert tops[name].isExpanded() and tops[name].child(0).isFirstColumnSpanned()
+    assert 'missing IMAGE_*.bag' in tops['c_broken'].child(0).text(0)

@@ -1,9 +1,11 @@
 """Capture folder -> SLAM -> colour -> exported point clouds.
 
-    run(capture_dir, output_dir, settings, progress=None, cancel=None) -> report dict
+    run(capture_dir, output_dir, settings, progress=None, cancel=None, gate=None) -> report dict
 
 progress(stage, fraction, message): stage is one of STAGES; fraction is 0..1 or None when
-unknown.  cancel is a threading.Event; setting it stops the run with Cancelled.
+unknown.  cancel is a threading.Event; setting it stops the run with Cancelled.  gate(stage),
+when given, is called before the SLAM, colour and export stages and may block: the batch
+scheduler (batch.py) uses it to keep, say, only one colour step on the GPU at a time.
 """
 import json
 import os
@@ -176,7 +178,7 @@ def export(cloud, output_dir, name, settings, progress=None, cancel=None, log_pa
              'points': r['exported_points'], 'seconds': r['elapsed_sec']} for r in results]
 
 
-def run(capture_dir, output_dir, settings=None, progress=None, cancel=None):
+def run(capture_dir, output_dir, settings=None, progress=None, cancel=None, gate=None):
     """Process one capture; returns the report also written to OUTPUT/<name>.report.json."""
     settings = settings or settings_module.load()
     capture = find_capture(capture_dir)
@@ -195,8 +197,15 @@ def run(capture_dir, output_dir, settings=None, progress=None, cancel=None):
         if progress:
             progress(stage, fraction, message)
 
+    def wait_for(stage):
+        if gate is not None:
+            gate(stage)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+
     started = time.perf_counter()
     report = {'capture': capture.name, 'settings': {k: v for k, v in settings.items() if not k.startswith('last_')}}
+    wait_for('slam')
     step('slam', None, 'Reading the LiDAR bag')
     slam_dir, seconds = _slam(capture, work, settings['threads'], cancel)
     report['slam_seconds'] = seconds
@@ -208,6 +217,7 @@ def run(capture_dir, output_dir, settings=None, progress=None, cancel=None):
         cloud_dir, report['loop_closure'] = close_loops(slam_dir, work, log=lambda m: step('loop_closure', None, m))
         step('loop_closure', 1.0, 'Applied' if report['loop_closure']['applied'] else report['loop_closure']['reason'])
 
+    wait_for('color')
     step('color', None, 'Extracting camera frames')
     from raven_app.eagle_cameras import colorize
     color = colorize(cloud_dir, capture.image_bag, capture.calibration, work,
@@ -215,6 +225,7 @@ def run(capture_dir, output_dir, settings=None, progress=None, cancel=None):
     report['color'] = {k: v for k, v in color.items() if k != 'output'}
     step('color', 1.0, f'{color["colored_fraction"]:.0%} of points coloured')
 
+    wait_for('export')
     step('export', 0.0, 'Analysing the cloud')
     report['outputs'] = export(work / 'colored.ply', output_dir, capture.name, settings, progress, cancel,
                                log_path=work / 'export.log')
