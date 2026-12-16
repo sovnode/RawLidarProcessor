@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Headless, cross-platform build of the Ray2RCS engine (https://github.com/sovnode/Ray2RCS, MIT).
+       The engine sources are not copied here: tools/build_rcs_export.py fetches the pinned commit
+       and passes its app/ folder as Ray2RcsSrc. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>rcs_export</AssemblyName>
+    <RootNamespace>Ray2RCS</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DebugType>none</DebugType>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);CS8981;CA1416;SYSLIB1054</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="$(Ray2RcsSrc)/CloudReader.cs" />
+    <Compile Include="$(Ray2RcsSrc)/OpenCloudWriters.cs" />
+    <Compile Include="$(Ray2RcsSrc)/RcsOctreeWriter.cs" />
+    <Compile Include="$(Ray2RcsSrc)/ScanAnalyzerAndExporter.cs" />
+    <Compile Include="$(Ray2RcsSrc)/AppConfig.cs" />
+    <Compile Include="$(Ray2RcsSrc)/AdskRcBridge.cs" />
+  </ItemGroup>
+</Project>
