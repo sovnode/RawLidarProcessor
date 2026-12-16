@@ -23,6 +23,9 @@ def resources():
 
 
 def engine():
+    if os.name != 'nt':
+        packaged=resources()/'bin/fastlivo2'
+        return packaged if packaged.is_file() else resources()/'build/native/fastlivo2'
     packaged=resources()/'bin/fastlivo2.exe'
     return packaged if packaged.is_file() else resources()/'build/native/Release/fastlivo2.exe'
 
@@ -583,7 +586,7 @@ def run(a):
     if a.command=='slam':
         from raven_app.bag_io import export_bags, detect_bag_topics, find_adjacent_image_bag
         from raven_app.workflow import prepare_fastlivo_config
-        if not engine().is_file():raise FileNotFoundError('Native engine missing; run tools/build_windows.ps1')
+        if not engine().is_file():raise FileNotFoundError('Native engine missing; run tools/build_mac.sh or tools/build_windows.ps1')
         detected = detect_bag_topics(a.bag)
         lidar_t = a.lidar_topic or detected['lidar_topic']
         imu_t = a.imu_topic or detected['imu_topic']

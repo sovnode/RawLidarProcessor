@@ -2,6 +2,7 @@
 import json
 import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -12,6 +13,10 @@ from raven_app.subprocess_utils import hidden_window_options, run_hidden_stream
 
 def get_vulkan_bin():
     root = get_app_root()
+    if sys.platform == 'darwin':
+        # Apple Silicon: the Metal port reads the same job files and writes the same output.
+        candidates = [root / p for p in ('bin/metal_colorizer', 'build/native/metal_colorizer')]
+        return next((p for p in candidates if p.is_file()), candidates[-1])
     candidates = [root / p for p in ('build/vulkan/Release/vulkan_colorizer.exe',
         'build/native/vulkan_colorizer/Release/vulkan_colorizer.exe',
         'bin/vulkan_colorizer.exe', 'native/vulkan_colorizer.exe')]
