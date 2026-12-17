@@ -30,6 +30,10 @@ def main(argv=None):
     parser.add_argument('--origin', choices=settings_module.ORIGINS)
     parser.add_argument('--no-level', action='store_true'), parser.add_argument('--no-square', action='store_true')
     parser.add_argument('--loop-closure', action='store_true')
+    parser.add_argument('--thin', type=float, metavar='CM', choices=settings_module.THIN_CHOICES_CM,
+                        help='Keep one point per cube this many cm across (' +
+                             ', '.join(f'{c:g}' for c in settings_module.THIN_CHOICES_CM) + '; 0 = off, the default)')
+    parser.add_argument('--smooth', action='store_true', help='Smooth flat surfaces (off by default)')
     parser.add_argument('--threads', type=int)
     parser.add_argument('--jobs', metavar='auto|1|N',
                         help='Several captures: auto (default: decided from cores and RAM), 1 = one at a '
@@ -52,6 +56,10 @@ def main(argv=None):
         settings['square_walls'] = False
     if args.loop_closure:
         settings['loop_closure'] = True
+    if args.thin is not None:
+        settings['thin_spacing_cm'] = args.thin
+    if args.smooth:
+        settings['smooth'] = True
     if args.jobs is not None:
         jobs = args.jobs.strip().lower()
         if jobs == 'auto':

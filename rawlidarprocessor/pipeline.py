@@ -226,8 +226,19 @@ def run(capture_dir, output_dir, settings=None, progress=None, cancel=None, gate
     step('color', 1.0, f'{color["colored_fraction"]:.0%} of points coloured')
 
     wait_for('export')
+    cloud = work / 'colored.ply'
+    if settings.get('thin_spacing_cm') or settings.get('smooth'):
+        # optional, off by default: RayStudio-style thinning and smoothing (refine.py)
+        from . import refine
+        step('export', 0.0, 'Thinning and smoothing')
+        try:
+            report['refine'] = refine.refine(cloud, work / 'refined.ply', settings,
+                                             progress=lambda f, m: step('export', None, m), cancel=cancel)
+        except refine.Cancelled:
+            raise Cancelled()
+        cloud = work / 'refined.ply'
     step('export', 0.0, 'Analysing the cloud')
-    report['outputs'] = export(work / 'colored.ply', output_dir, capture.name, settings, progress, cancel,
+    report['outputs'] = export(cloud, output_dir, capture.name, settings, progress, cancel,
                                log_path=work / 'export.log')
     report['total_seconds'] = round(time.perf_counter() - started, 1)
     (output_dir / f'{capture.name}.report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
