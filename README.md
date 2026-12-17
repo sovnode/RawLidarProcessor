@@ -70,7 +70,9 @@ Read these numbers with care:
 - RayStudio does more work by default: loop closure, smoothing and a COLMAP export.
   RawLidarProcessor's loop closure is optional and off by default (it adds a few minutes). On
   these two scans the maps from both programs agreed to about 1.5 cm (median) without it.
-- RayStudio's exported cloud is thinned to about half as many points.
+- RayStudio's exported cloud is thinned to about half as many points. RawLidarProcessor offers
+  thinning and smoothing too (Options > Thinning and Smooth flat surfaces, or `--thin CM` and
+  `--smooth`), both off by default.
 
 Colouring from an Insta360 X6 mounted on the scanner is planned, not built (see
 [docs/INSTA360.md](docs/INSTA360.md)).
@@ -101,6 +103,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_windows.ps1
 
 - [docs/BUILD-MAC.md](docs/BUILD-MAC.md): building and running on a Mac
 - [docs/BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md): building on Windows, verifying on a capture, untested assumptions
+- [docs/MAC-PORT-LOG.md](docs/MAC-PORT-LOG.md): changes made on Windows, to bring to and test on the Mac
 - [docs/INSTA360.md](docs/INSTA360.md): plan for colouring from Insta360 X6 video
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): licenses of FAST-LIVO2, Ray2RCS, .NET, PyQt6 and the rest
 

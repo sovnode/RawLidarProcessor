@@ -38,6 +38,8 @@ DEFAULTS = {
     'normals': True,
     'color_source': 'eagle',
     'loop_closure': False,
+    'thin_spacing_cm': 0.0,     # 0 = keep every point; else one point per cube this size (see refine.py)
+    'smooth': False,            # move points on flat surfaces onto their local plane (see refine.py)
     'time_window_s': 6.0,       # a point takes colour only from frames this close to when it was scanned
     'threads': 0,               # 0 = all cores
     'keep_work_files': True,    # SLAM output and the intermediate coloured cloud, for fast re-export
@@ -46,6 +48,8 @@ DEFAULTS = {
     'last_output_dir': '',
     'last_capture_dirs': [],    # the window's queue when it holds more than one capture
 }
+#: thinning choices in centimetres (0 = off); refine.py keeps its own copy
+THIN_CHOICES_CM = (0.0, 0.5, 1.0, 2.0, 3.0, 5.0)
 #: choices for batch_jobs offered in the window and on the command line
 MAX_BATCH_JOBS = 4
 
@@ -94,6 +98,8 @@ def load():
         settings['origin'] = DEFAULTS['origin']
     if settings['color_source'] not in COLOR_SOURCES:
         settings['color_source'] = DEFAULTS['color_source']
+    if settings['thin_spacing_cm'] not in THIN_CHOICES_CM:
+        settings['thin_spacing_cm'] = DEFAULTS['thin_spacing_cm']
     if not 0 <= settings['batch_jobs'] <= MAX_BATCH_JOBS:
         settings['batch_jobs'] = DEFAULTS['batch_jobs']
     return settings

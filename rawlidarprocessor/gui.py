@@ -340,11 +340,38 @@ class MainWindow(QMainWindow):
             if source not in AVAILABLE_COLOR_SOURCES:
                 item = self.color_combo.model().item(self.color_combo.count() - 1)
                 item.setEnabled(False)
+        # Thinning and smoothing (added on Windows 2026-12-17, see docs/MAC-PORT-LOG.md)
+        self.thin_combo = QComboBox()
+        for cm in settings_module.THIN_CHOICES_CM:
+            self.thin_combo.addItem('Off: keep every point' if not cm else f'One point per {cm:g} cm', cm)
+        self.thin_combo.setToolTip(
+            '<b>Thinning</b> (off by default)<br>Keeps one measured point in each cube of the size chosen, '
+            'the one nearest its centre, and drops the rest. Points are not moved or averaged, so '
+            'colours stay as the cameras saw them.<br><br>Smaller files that open and move faster in ReCap '
+            'and AutoCAD. RayStudio thins every scan: its cloud of the St Joseph 510 capture holds 18 M '
+            'points against 49 M here. On that capture 1 cm keeps 37 M points and 2 cm keeps 23 M.'
+            '<br><br>Adds about 30 seconds. Off keeps every point the scanner measured.')
+        self.smooth_box = QCheckBox('Smooth flat surfaces')
+        self.smooth_box.setToolTip(
+            '<b>Smoothing</b> (off by default)<br>Fits planes to the surfaces over about 10 cm and pulls '
+            'each point onto them, but only where the surface is flat, and by no more than 2 cm. Walls, '
+            'floors and ceilings come out thinner and cleaner; edges, corners, pipes and round equipment '
+            'keep their shape.<br><br>Like RayStudio\'s smooth.las. Adds about 45 seconds per 10 M points. '
+            'Leave it off when you need the raw measurements, for example to check flatness or '
+            'deflection.')
         self.level_floor_box = QCheckBox('Level the floor')
         self.square_walls_box = QCheckBox('Square the walls to the axes')
         option_form.addRow('Units:', self.units_combo)
         option_form.addRow('Origin:', self.origin_combo)
         option_form.addRow('Colour from:', self.color_combo)
+        cleanup = QHBoxLayout()
+        cleanup.addWidget(self.thin_combo)
+        cleanup.addSpacing(12)
+        cleanup.addWidget(self.smooth_box)
+        cleanup.addStretch(1)
+        thin_label = QLabel('Thinning:')
+        thin_label.setToolTip(self.thin_combo.toolTip())
+        option_form.addRow(thin_label, cleanup)
         checks = QHBoxLayout()
         checks.addWidget(self.level_floor_box)
         checks.addWidget(self.square_walls_box)
@@ -432,6 +459,9 @@ class MainWindow(QMainWindow):
             lambda: self.set_setting('origin', self.origin_combo.currentData()))
         self.color_combo.currentIndexChanged.connect(
             lambda: self.set_setting('color_source', self.color_combo.currentData()))
+        self.thin_combo.currentIndexChanged.connect(
+            lambda: self.set_setting('thin_spacing_cm', self.thin_combo.currentData()))
+        self.smooth_box.toggled.connect(lambda on: self.set_setting('smooth', bool(on)))
         self.level_floor_box.toggled.connect(lambda on: self.set_setting('level_floor', bool(on)))
         self.square_walls_box.toggled.connect(lambda on: self.set_setting('square_walls', bool(on)))
         self.settings_button.clicked.connect(self.show_settings)
@@ -518,18 +548,19 @@ class MainWindow(QMainWindow):
     def load_settings_into_widgets(self):
         """Show self.settings in every widget without triggering saves."""
         widgets = [*self.format_boxes.values(), self.units_combo, self.origin_combo, self.color_combo,
-                   self.level_floor_box, self.square_walls_box]
+                   self.level_floor_box, self.square_walls_box, self.thin_combo, self.smooth_box]
         for widget in widgets:
             widget.blockSignals(True)
         try:
             for ext, box in self.format_boxes.items():
                 box.setChecked(bool(self.settings['formats'].get(ext)))
             for combo, key in ((self.units_combo, 'units'), (self.origin_combo, 'origin'),
-                               (self.color_combo, 'color_source')):
+                               (self.color_combo, 'color_source'), (self.thin_combo, 'thin_spacing_cm')):
                 index = combo.findData(self.settings[key])
                 combo.setCurrentIndex(max(index, 0))
             self.level_floor_box.setChecked(self.settings['level_floor'])
             self.square_walls_box.setChecked(self.settings['square_walls'])
+            self.smooth_box.setChecked(self.settings['smooth'])
         finally:
             for widget in widgets:
                 widget.blockSignals(False)
@@ -788,7 +819,8 @@ class MainWindow(QMainWindow):
     def _set_inputs_enabled(self, enabled):
         for widget in (self.capture_edit, self.capture_button, self.add_button, self.output_edit, self.output_button,
                        self.units_combo, self.origin_combo, self.color_combo, self.level_floor_box,
-                       self.square_walls_box, self.settings_button, self.restore_action,
+                       self.square_walls_box, self.thin_combo, self.smooth_box, self.settings_button,
+                       self.restore_action,
                        *self.format_boxes.values()):
             widget.setEnabled(enabled)
         self.settings_dialog.setEnabled(enabled)
