@@ -14,7 +14,7 @@ RawLidarProcessor turns a 3DMakerPro Eagle Max capture folder (`LIDAR_*.bag`, `I
 
 | Piece | What it is | Built from | Lands in |
 |---|---|---|---|
-| Python environment | Python 3.12 with `requirements.txt`, PyQt6 and pytest | `.venv` | `.venv\Scripts\python.exe` |
+| Python environment | Python 3.12 with `requirements.txt`, PyQt6, the desktop UI's widget packages (PyQt6-Fluent-Widgets, PyQt6-Frameless-Window) and pytest | `.venv` | `.venv\Scripts\python.exe` |
 | `fastlivo2.exe` | FAST-LIVO2 SLAM engine (GPL-2.0, separate program) | `native/` (CMake, vcpkg) | `build\native\Release\`, copied to `bin\` |
 | `vulkan_colorizer.exe` | GPU colouring from the scanner's four cameras | `native/vulkan_colorizer/` | `build\native\vulkan_colorizer\Release\`, copied to `bin\` (shaders to `bin\shaders\`) |
 | `rcs_export.exe` | Ray2RCS engine, writes E57, RCS, LAS, PLY, PCD, PTS and XYZ | `native/rcs_export/` + Ray2RCS v1.2.1 (.NET) | `build\native\`, copied to `bin\` |
@@ -130,7 +130,9 @@ The steps, in order, with what each prints:
    (the same package list upstream's script used). **The first run takes an hour or more.**
    Later runs print `... is already installed` for each package and take seconds.
 4. `=== Python environment (.venv, Python 3.12)`: creates `.venv` once and installs
-   `requirements.txt` + `PyQt6>=6.10` + `pytest`. Prints
+   `requirements.txt` + `PyQt6>=6.10` + `PyQt6-Fluent-Widgets>=1.7.0` + `PyQt6-Frameless-Window>=0.8.0`
+   + `pytest` (the two widget packages are what the desktop window needs; without them
+   `lidarcamera360.py gui` stops with `No module named 'qfluentwidgets'`). Prints
    `Python packages installed into C:\src\RawLidarProcessor\.venv\Scripts\python.exe`.
 5. `=== Native build: fastlivo2 and vulkan_colorizer (Visual Studio 17 2022)`: CMake
    configure (`-DRAVEN_BUILD_VULKAN=ON -DRAVEN_BUILD_MOLA=OFF`, vcpkg toolchain), then MSBuild.
@@ -169,7 +171,7 @@ Expected (paths shortened, device name varies):
        > rcs_export (Ray2RCS engine 1.2.1)
 [ OK ] RawLidarProcessor package
        > RawLidarProcessor 0.1.0
-[ OK ] Python modules (numpy, scipy, cv2, rosbags, yaml, av, open3d, PyQt6)
+[ OK ] Python modules (numpy, scipy, cv2, rosbags, yaml, av, open3d, PyQt6, qfluentwidgets, qframelesswindow)
        > imports ok
 [ OK ] Where the pipeline finds the tools
        > pipeline.tool(fastlivo2) = C:\src\RawLidarProcessor\bin\fastlivo2.exe

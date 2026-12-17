@@ -5,7 +5,8 @@ Build RawLidarProcessor (default) or the upstream LidarCamera360 package on Wind
 .DESCRIPTION
 Default: builds everything RawLidarProcessor needs and runs a smoke test.
   1. checks prerequisites and lists anything missing, with the command that installs it;
-  2. .venv (Python 3.12) with requirements.txt, PyQt6 and pytest;
+  2. .venv (Python 3.12) with requirements.txt, PyQt6, the desktop UI's widget packages
+     (PyQt6-Fluent-Widgets, PyQt6-Frameless-Window) and pytest;
   3. vcpkg packages (PCL, OpenCV, yaml-cpp) for x64-windows;
   4. fastlivo2.exe and vulkan_colorizer.exe from native/ (CMake + Visual Studio);
   5. rcs_export.exe with tools/build_rcs_export.py (.NET SDK);
@@ -265,7 +266,8 @@ if ($venvVersion -ne '3.12') {
     throw ".venv uses Python $venvVersion, not 3.12. Delete the .venv folder and run this script again."
 }
 Invoke-Checked $venvPython @('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', '--upgrade', 'pip')
-Invoke-Checked $venvPython @('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', '-r', 'requirements.txt', 'PyQt6>=6.10', 'pytest')
+Invoke-Checked $venvPython @('-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', '-r', 'requirements.txt', 'PyQt6>=6.10',
+               'PyQt6-Fluent-Widgets>=1.7.0', 'PyQt6-Frameless-Window>=0.8.0', 'pytest')
 Write-Host "Python packages installed into $venvPython"
 
 # ---------------------------------------------------------------------------------------------
@@ -384,8 +386,9 @@ Test-Tool 'fastlivo2 (SLAM engine)' (Join-Path $binDir 'fastlivo2.exe') @('--ver
 Test-Tool 'vulkan_colorizer (GPU colour)' (Join-Path $binDir 'vulkan_colorizer.exe') @('--probe') 'Vulkan device:'
 Test-Tool 'rcs_export (E57/RCS writer)' (Join-Path $binDir 'rcs_export.exe') @('--version') 'rcs_export \(Ray2RCS engine'
 Test-Tool 'RawLidarProcessor package' $venvPython @('-m', 'rawlidarprocessor', '--version') 'RawLidarProcessor'
-Test-Tool 'Python modules (numpy, scipy, cv2, rosbags, yaml, av, open3d, PyQt6)' $venvPython @('-c',
-    'import numpy, scipy, cv2, rosbags, yaml, av, open3d; from PyQt6 import QtWidgets; print(''imports ok'')') 'imports ok'
+Test-Tool 'Python modules (numpy, scipy, cv2, rosbags, yaml, av, open3d, PyQt6, qfluentwidgets, qframelesswindow)' $venvPython @('-c',
+    ('import numpy, scipy, cv2, rosbags, yaml, av, open3d; from PyQt6 import QtWidgets; ' +
+     'import qfluentwidgets, qframelesswindow; print(''imports ok'')')) 'imports ok'
 Test-Tool 'Where the pipeline finds the tools' $venvPython @('-c', ('from rawlidarprocessor import pipeline; ' +
     'from raven_app.cli import engine; from raven_app.vulkan_engine import get_vulkan_bin; ' +
     'print(''pipeline.tool(fastlivo2) ='', pipeline.tool(''fastlivo2'')); ' +
