@@ -29,7 +29,7 @@ def extract_frames(image_bag, output_dir, cameras=CAMERAS):
     output_dir = Path(output_dir)
     index = output_dir / 'frames.json'
     if index.is_file():
-        cached = json.loads(index.read_text())
+        cached = json.loads(index.read_text(encoding="utf-8"))
         if all(camera in cached for camera in cameras) and all(
                 (output_dir / name).is_file() for frames in cached.values() for name, _ in frames[:1]):
             return {camera: [tuple(f) for f in cached[camera]] for camera in cameras}
@@ -58,7 +58,7 @@ def load_calibration(calib_json, cameras=CAMERAS, rotations=None, image_size=(40
     optical axis negates camera x and y and mirrors the principal point.
     """
     rotations = rotations or {}
-    data = json.loads(Path(calib_json).read_text())
+    data = json.loads(Path(calib_json).read_text(encoding="utf-8"))
     result = {}
     for camera in cameras:
         K = data['camera_info'][camera]['K']

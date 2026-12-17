@@ -17,9 +17,11 @@ def get_vulkan_bin():
         # Apple Silicon: the Metal port reads the same job files and writes the same output.
         candidates = [root / p for p in ('bin/metal_colorizer', 'build/native/metal_colorizer')]
         return next((p for p in candidates if p.is_file()), candidates[-1])
-    candidates = [root / p for p in ('build/vulkan/Release/vulkan_colorizer.exe',
-        'build/native/vulkan_colorizer/Release/vulkan_colorizer.exe',
-        'bin/vulkan_colorizer.exe', 'native/vulkan_colorizer.exe')]
+    # bin/ first: the build script copies the colorizer and its shaders there, and on PCs where
+    # Defender blocks programs built locally, bin/ is the one folder excluded for them.
+    candidates = [root / p for p in ('bin/vulkan_colorizer.exe',
+        'build/vulkan/Release/vulkan_colorizer.exe',
+        'build/native/vulkan_colorizer/Release/vulkan_colorizer.exe', 'native/vulkan_colorizer.exe')]
     return next((p for p in candidates if p.is_file()), candidates[0])
 
 

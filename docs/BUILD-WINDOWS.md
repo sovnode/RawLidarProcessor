@@ -1,10 +1,11 @@
 # Building RawLidarProcessor on Windows
 
 Written for someone (or a Claude Code session) on a Windows 10/11 x64 PC with no other context.
-Follow the steps in order. Each step says what you should see. **Nothing here has been run on
-Windows yet.** The Mac build works (see [BUILD-MAC.md](BUILD-MAC.md)). The Windows steps were
-written by reading the repository, so check every result. Fix what does not match, and update
-this file and the "Untested on Windows" list at the end.
+Follow the steps in order. Each step says what you should see. **First run on Windows on
+2026-12-16** (Windows 11, Visual Studio 2026, NVIDIA T1200): the build and all 7 smoke checks
+passed, and the two test scans matched RayStudio's clouds to about 1.5 cm (median).
+See "Without the Vulkan SDK" below for what that PC needed. Items in the "Untested on Windows"
+list at the end that were not part of that run are still unchecked.
 
 ## What gets built
 
@@ -65,6 +66,28 @@ Optional: turn on Windows long paths as administrator:
 
 **Open a new terminal after installing anything.** New `PATH`, `VULKAN_SDK` and `VCPKG_ROOT`
 values only reach new terminals.
+
+### Without the Vulkan SDK, and on PCs where Defender blocks new programs
+
+Built and run this way on 2026-12-16 (Windows 11, Visual Studio 2026 Community, its own CMake
+4.2.3, NVIDIA T1200): all 7 smoke checks passed with the engines built from source.
+
+- **No Vulkan SDK needed.** When `VULKAN_SDK` is not set, the script takes the Vulkan headers from
+  vcpkg (`vulkan-headers`), makes `build\vulkan-import\vulkan-1.lib` from the GPU driver's
+  `System32\vulkan-1.dll` with `dumpbin` and `lib`, and configures with
+  `-DRAVEN_VULKAN_PREBUILT_SHADERS=ON`, which uses the committed `shaders\*.spv` instead of glslc.
+  When a shader's `.comp` changes, recompile its `.spv` on a PC with the SDK and commit both.
+- **Eigen is pinned to 3.4.1** with the overlay port in `tools\vcpkg-overlays\eigen3` (vcpkg now
+  ships Eigen 5, which breaks PCL 1.15 and the legacy Sophus, as on the Mac).
+- **CMake:** with none on `PATH`, the script uses the one that ships with Visual Studio.
+- **Defender's "block executables unless prevalent" rule** (common on company PCs) blocks every
+  program compiled on the PC ("Access is denied", event 1121 in
+  Microsoft-Windows-Windows Defender/Operational). Nothing built locally runs during the build
+  any more (that is why the Vulkan loader and glslc are not built). To run the engines, a user
+  with the rights adds one folder exclusion for `bin\` in Windows Security. `bin\` is the first
+  place the pipeline, `cli.engine()` and `get_vulkan_bin()` look. Run pip as
+  `.venv\Scripts\python.exe -m pip`, because the `pip.exe` launcher in a new `.venv` is blocked too.
+- Python 3.12 can be the NuGet `python` package unpacked anywhere; pass `-Python <path>`.
 
 ## 2. Check prerequisites
 

@@ -26,7 +26,7 @@ on, loop closure off, 6 s colour time window, all CPU cores, working files kept.
 | Platform | Status |
 |---|---|
 | macOS, Apple Silicon | Working. A 3-minute scan was processed in about 140 s on an Apple M1 Pro. |
-| Windows 10/11 x64 | Build script and instructions written, **not yet run on Windows**. |
+| Windows 10/11 x64 | Working. Built from source on Windows 11 (Visual Studio 2026, no Vulkan SDK needed). The 4.5-minute, 49-million-point scan was processed in about 10 min on an Intel i7-11850H with an NVIDIA T1200 (4 GB), against 39 min in RayStudio on the same PC. |
 
 ### Several captures at once
 
@@ -52,7 +52,7 @@ the output folder:
 ### Compared with RayStudio
 
 RayStudio, the scanner vendor's own software, currently runs only on Windows. RawLidarProcessor
-runs on macOS and is meant to run on Windows too (see the status table above).
+runs on macOS and Windows (see the status table above).
 
 On the two test scans, RawLidarProcessor went from the raw capture folder to coloured E57 + RCS
 about 8 times faster than RayStudio took to produce its coloured cloud:

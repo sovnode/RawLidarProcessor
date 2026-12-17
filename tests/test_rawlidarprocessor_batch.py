@@ -21,7 +21,7 @@ PROTOCOL = '@@RLP '
 settings_path, capture, output = sys.argv[1:]
 settings = json.loads(Path(settings_path).read_text())
 name = Path(capture).name
-log = Path(os.environ['FAKE_GATE_LOG'])
+log = Path(os.environ['FAKE_GATE_LOG'] + '.' + name)   # one file per child, see GateLog
 
 def send(**m):
     sys.stdout.write(PROTOCOL + json.dumps(m) + '\n'); sys.stdout.flush()
@@ -68,13 +68,28 @@ def make_capture(parent, name, complete=True):
     return folder
 
 
+class GateLog:
+    """The fake children's gate log (gates.log.<capture>, one file per child), read as one text in time order.
+
+    Appends from several processes to one file are not atomic on Windows (the C runtime seeks to the
+    end, then writes), so with one shared file lines were lost there.
+    """
+
+    def __init__(self, path):
+        self.path = path
+
+    def read_text(self):
+        files = sorted(self.path.parent.glob(self.path.name + '.*'))
+        lines = [line for path in files for line in path.read_text().splitlines()]
+        return ''.join(line + '\n' for line in sorted(lines, key=lambda line: float(line.split()[0])))
+
+
 @pytest.fixture
 def fake_child(tmp_path, monkeypatch):
     script = tmp_path / 'fake_child.py'
     script.write_text(FAKE_CHILD)
-    gate_log = tmp_path / 'gates.log'
-    gate_log.write_text('')
-    monkeypatch.setenv('FAKE_GATE_LOG', str(gate_log))
+    gate_log = GateLog(tmp_path / 'gates.log')
+    monkeypatch.setenv('FAKE_GATE_LOG', str(gate_log.path))
     monkeypatch.setattr(batch, 'child_command',
                         lambda capture, output, settings_path: [sys.executable, str(script), str(settings_path),
                                                                 str(capture), str(output)])
@@ -248,6 +263,23 @@ def test_same_name_twice_is_refused(tmp_path, fake_child):
 
 
 def _alive(pid):
+    if os.name == 'nt':
+        # os.kill(pid, 0) is CTRL_C_EVENT on Windows, not a probe: ask the process for its exit code
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259   # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except OSError:
@@ -263,16 +295,21 @@ def test_cancel_stops_every_child(tmp_path, fake_child):
     worker = threading.Thread(target=lambda: result.update(
         report=batch.run_batch(captures, tmp_path / 'out', settings(), cancel=cancel, plan=plan)))
     worker.start()
-    pid_files = [tmp_path / 'out' / f'slow{i}.pid' for i in range(2)]
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline and not all(p.exists() and p.read_text() for p in pid_files):
-        time.sleep(0.05)
-    pids = [int(p.read_text()) for p in pid_files]
-    assert all(_alive(pid) for pid in pids)
-    started = time.monotonic()
-    cancel.set()
-    worker.join(timeout=30)
-    assert not worker.is_alive() and time.monotonic() - started < 15
+    try:
+        pid_files = [tmp_path / 'out' / f'slow{i}.pid' for i in range(2)]
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not all(p.exists() and p.read_text() for p in pid_files):
+            time.sleep(0.05)
+        pids = [int(p.read_text()) for p in pid_files]
+        assert all(_alive(pid) for pid in pids)
+        started = time.monotonic()
+        cancel.set()
+        worker.join(timeout=30)
+        assert not worker.is_alive() and time.monotonic() - started < 15
+    finally:
+        # a failed assertion must not leave the batch running: after teardown it would start real children
+        cancel.set()
+        worker.join(timeout=30)
     time.sleep(0.2)
     assert not any(_alive(pid) for pid in pids)
     report = result['report']
