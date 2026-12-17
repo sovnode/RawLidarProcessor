@@ -40,3 +40,4 @@ argon_*
 !spec/conformance/**/*.laz
 !spec/conformance/**/*.ply
 obj/
+prebuilt/

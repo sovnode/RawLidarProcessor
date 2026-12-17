@@ -33,6 +33,8 @@ param(
     [switch]$SkipVcpkgInstall,
     # Stop after the prerequisite check.
     [switch]$CheckOnly,
+    # Overlay ports for vcpkg (default: tools/vcpkg-overlays, which pins Eigen 3.4).
+    [string]$OverlayPorts = '',
     # Upstream LidarCamera360 packaging (dist/LidarCamera360) instead of RawLidarProcessor.
     [switch]$LidarCamera360Package,
     [switch]$OneFile,
@@ -44,6 +46,14 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $projectRoot
 $Triplet = 'x64-windows'
 $VcpkgPackages = @('pcl[core]:x64-windows', 'opencv4[core,calib3d,jpeg,png]:x64-windows', 'yaml-cpp:x64-windows')
+# Eigen 5 (vcpkg's default since late 2026) breaks PCL 1.15 and the legacy Sophus, as on the Mac:
+# tools/vcpkg-overlays/eigen3 pins the 3.4.1 port.
+if (-not $OverlayPorts) { $OverlayPorts = Join-Path $projectRoot 'tools/vcpkg-overlays' }
+# Without a Vulkan SDK: the headers come from vcpkg, the import library is made from the GPU
+# driver's System32\vulkan-1.dll, and the committed shaders/*.spv are used instead of glslc.
+# Nothing built on this PC runs during the build, which matters where Defender blocks new
+# programs (vcpkg's vulkan-loader runs a helper it compiles; a vcpkg-built glslc is new too).
+$VcpkgVulkanPackages = @('vulkan-headers:x64-windows')
 $SourcePins = @(
     @{Name='Sophus'; Url='https://github.com/strasdat/Sophus.git'; Commit='a621ff2e56c56c839a6c40418d42c3c254424b5c'},
     @{Name='rpg_vikit'; Url='https://github.com/xuankuzcr/rpg_vikit.git'; Commit='6c886c8e5d83997806e00294826d528cea3581dd'}
@@ -107,6 +117,17 @@ if (-not (Test-Command git)) {
     Add-Missing 'Git' 'winget install --id Git.Git -e'
 }
 
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (-not (Test-Command cmake) -and (Test-Path -LiteralPath $vswhere)) {
+    # Visual Studio ships CMake; use it when none is on PATH.
+    $r = Invoke-Capture $vswhere @('-latest', '-products', '*', '-requires',
+        'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath')
+    $vsCmake = Join-Path $r.Output 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'
+    if ($r.Code -eq 0 -and $r.Output -and (Test-Path -LiteralPath (Join-Path $vsCmake 'cmake.exe'))) {
+        $env:PATH = $vsCmake + ';' + $env:PATH
+        Write-Host "Using Visual Studio's CMake: $vsCmake"
+    }
+}
 $cmakeVersion = $null
 if (Test-Command cmake) {
     $r = Invoke-Capture cmake @('--version')
@@ -118,7 +139,6 @@ if (-not $cmakeVersion) {
     Add-Missing "CMake 3.24 or newer (found $cmakeVersion)" 'winget upgrade --id Kitware.CMake -e'
 }
 
-$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vsVersion = $null
 if (Test-Path -LiteralPath $vswhere) {
     $r = Invoke-Capture $vswhere @('-latest', '-products', '*', '-requires',
@@ -149,9 +169,15 @@ if (-not $vcpkgExe -or -not (Test-Path -LiteralPath $vcpkgExe)) {
 }
 
 $glslc = $null
+$vulkanFromVcpkg = $false
 if ($env:VULKAN_SDK) { $glslc = Join-Path $env:VULKAN_SDK 'Bin\glslc.exe' }
 if (-not $glslc -or -not (Test-Path -LiteralPath $glslc)) {
-    Add-Missing 'Vulkan SDK (VULKAN_SDK set, Bin\glslc.exe present)' 'winget install --id KhronosGroup.VulkanSDK -e   (then open a new terminal so VULKAN_SDK is set)'
+    # No Vulkan SDK: headers from vcpkg, import library from the driver's DLL, committed shaders.
+    $vulkanFromVcpkg = $true
+    $VcpkgPackages += $VcpkgVulkanPackages
+    if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\vulkan-1.dll'))) {
+        Add-Missing 'the Vulkan SDK, or a GPU driver with Vulkan (System32\vulkan-1.dll)' 'Install the GPU vendor''s current driver, or: winget install --id KhronosGroup.VulkanSDK -e'
+    }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\vulkan-1.dll'))) {
     $warnings.Add('No Vulkan runtime (System32\vulkan-1.dll): install the GPU vendor''s current driver, or vulkan_colorizer --probe will fail.')
@@ -195,7 +221,8 @@ if ($missing.Count -gt 0) {
     foreach ($m in $missing) { Write-Host $m }
     exit 1
 }
-Write-Host "Git, CMake $cmakeVersion, $Generator, vcpkg at $VcpkgRoot, Vulkan SDK at $env:VULKAN_SDK, .NET SDK, Python 3.12 at ${pythonExe}: OK"
+$vulkanText = if ($vulkanFromVcpkg) { 'Vulkan from the driver + vcpkg headers (no SDK)' } else { "Vulkan SDK at $env:VULKAN_SDK" }
+Write-Host "Git, CMake $cmakeVersion, $Generator, vcpkg at $VcpkgRoot, $vulkanText, .NET SDK, Python 3.12 at ${pythonExe}: OK"
 if ($CheckOnly) { exit 0 }
 
 # ---------------------------------------------------------------------------------------------
@@ -220,7 +247,7 @@ if ($SkipVcpkgInstall) {
 } else {
     # Run outside the repository so vcpkg stays in classic mode.
     Push-Location -LiteralPath $VcpkgRoot
-    try { Invoke-Checked $vcpkgExe (@('install') + $VcpkgPackages + @('--recurse')) } finally { Pop-Location }
+    try { Invoke-Checked $vcpkgExe (@('install') + $VcpkgPackages + @('--recurse', "--overlay-ports=$OverlayPorts")) } finally { Pop-Location }
 }
 $toolchain = Join-Path $VcpkgRoot 'scripts/buildsystems/vcpkg.cmake'
 
@@ -256,9 +283,32 @@ if (Test-Path -LiteralPath $cache) {
     }
 }
 $buildMola = if ($LidarCamera360Package) { 'ON' } else { 'OFF' }
-Invoke-Checked cmake @('-S', 'native', '-B', 'build/native', '-G', $Generator, '-A', 'x64',
+$configureArguments = @('-S', 'native', '-B', 'build/native', '-G', $Generator, '-A', 'x64',
     "-DCMAKE_TOOLCHAIN_FILE=$toolchain", "-DVCPKG_TARGET_TRIPLET=$Triplet",
     "-DPython3_EXECUTABLE=$venvPython", '-DRAVEN_BUILD_VULKAN=ON', "-DRAVEN_BUILD_MOLA=$buildMola")
+if ($vulkanFromVcpkg) {
+    # Import library for the driver's vulkan-1.dll, made with Visual Studio's dumpbin and lib.
+    $importDir = Join-Path $projectRoot 'build/vulkan-import'
+    $importLib = Join-Path $importDir 'vulkan-1.lib'
+    if (-not (Test-Path -LiteralPath $importLib)) {
+        New-Item -ItemType Directory -Force -Path $importDir | Out-Null
+        $vsPath = (Invoke-Capture $vswhere @('-latest', '-products', '*', '-requires',
+            'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath')).Output
+        $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+        $dll = Join-Path $env:SystemRoot 'System32\vulkan-1.dll'
+        $exportsFile = Join-Path $importDir 'exports.txt'
+        $defFile = Join-Path $importDir 'vulkan-1.def'
+        Invoke-Checked cmd.exe @('/c', "call `"$vcvars`" >nul 2>&1 && dumpbin /nologo /exports `"$dll`" > `"$exportsFile`"")
+        $names = @(Get-Content -LiteralPath $exportsFile | ForEach-Object {
+            if ($_ -match '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)') { $Matches[1] } })
+        if ($names -notcontains 'vkCreateInstance') { throw "No vkCreateInstance export found in $dll (see $exportsFile)." }
+        Set-Content -LiteralPath $defFile -Encoding Ascii -Value (@('LIBRARY vulkan-1.dll', 'EXPORTS') + ($names | ForEach-Object { '    ' + $_ }))
+        Invoke-Checked cmd.exe @('/c', "call `"$vcvars`" >nul 2>&1 && lib /nologo /def:`"$defFile`" /machine:x64 /out:`"$importLib`"")
+        Write-Host "vulkan-1.lib made from $dll ($($names.Count) exports)."
+    }
+    $configureArguments += @(('-DVulkan_LIBRARY=' + ($importLib -replace '\\', '/')), '-DRAVEN_VULKAN_PREBUILT_SHADERS=ON')
+}
+Invoke-Checked cmake $configureArguments
 if ($LidarCamera360Package) {
     Invoke-Checked cmake @('--build', 'build/native', '--config', 'Release', '--parallel')
 } else {
@@ -341,7 +391,7 @@ Test-Tool 'Where the pipeline finds the tools' $venvPython @('-c', ('from rawlid
     'print(''pipeline.tool(fastlivo2) ='', pipeline.tool(''fastlivo2'')); ' +
     'print(''pipeline.tool(rcs_export) ='', pipeline.tool(''rcs_export'')); ' +
     'print(''cli.engine() ='', engine()); print(''get_vulkan_bin() ='', get_vulkan_bin())')) 'pipeline.tool\(rcs_export\)'
-Test-Tool 'lidarcamera360 doctor' $venvPython @('lidarcamera360.py', '--headless', 'doctor') '"native_exit_code": 0'
+Test-Tool 'lidarcamera360 doctor' $venvPython @('lidarcamera360.py', '--headless', 'doctor') '"ready": true[\s\S]*"native_exit_code": 0'
 
 $failed = @($results | Where-Object { -not $_.Ok })
 Write-Host ''

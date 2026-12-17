@@ -42,7 +42,13 @@ def main():
     target = ROOT / 'build' / 'native' / name
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(staging / name, target)
-    print(subprocess.run([str(target), '--version'], capture_output=True, text=True).stdout.strip(), '->', target)
+    try:
+        version = subprocess.run([str(target), '--version'], capture_output=True, text=True).stdout.strip()
+    except OSError as exc:
+        # Windows: Defender ASR ("block executables unless prevalence/age/trusted list") refuses to start a
+        # freshly built unsigned exe outside an excluded folder. The build itself succeeded.
+        version = f'rcs_export (built; could not run it here: {exc})'
+    print(version, '->', target)
 
 
 if __name__ == '__main__':

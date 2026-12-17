@@ -38,10 +38,10 @@ def main():
     shutil.copytree(a.sophus / 'sophus', a.output / 'sophus/sophus', dirs_exist_ok=True)
     shutil.copytree(a.vikit / 'vikit_common', a.output / 'vikit', dirs_exist_ok=True)
     for f in (a.output / 'sophus').rglob('*.cpp'):
-        s = f.read_text()
+        s = f.read_text(encoding='utf-8')
         s = s.replace('unit_complex_.real() = 1.;', 'unit_complex_.real(1.);')
         s = s.replace('unit_complex_.imag() = 0.;', 'unit_complex_.imag(0.);')
-        f.write_text(s)
+        f.write_text(s, encoding='utf-8')
     for f in [*(a.output / 'include').rglob('*.h'), *(a.output / 'src').glob('*.cpp')]:
         s = f.read_text(encoding='utf-8')
         s = re.sub(r'#include <(?:ros/|sensor_msgs/|nav_msgs/|tf/|visualization_msgs/|cv_bridge/|image_transport/|vikit/camera_loader)[^>]*>', '#include "native_runtime.h"', s)
