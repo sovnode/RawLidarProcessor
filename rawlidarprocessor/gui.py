@@ -59,6 +59,15 @@ def reveal(path):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path if path.is_dir() else path.parent)))
 
 
+def mac_form(form):
+    """Form layout as macOS lays it out: labels right-aligned, fields at their natural width."""
+    if sys.platform == 'darwin':
+        return  # macOS already lays forms out this way
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+
+
 def muted():
     """Style for secondary text that follows the light / dark system palette."""
     app = QApplication.instance()
@@ -151,6 +160,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle('Settings')
         self.window_ = window
         form = QFormLayout()
+        mac_form(form)
 
         self.normals = QCheckBox('Compute normals (better shading in ReCap)')
         self.loop_closure = QCheckBox('Loop closure')
@@ -309,11 +319,14 @@ class MainWindow(QMainWindow):
             box.toggled.connect(lambda on, ext=ext: self.set_format(ext, on))
             format_grid.addWidget(box, index // 2, index % 2)
             self.format_boxes[ext] = box
+        if sys.platform != 'darwin':
+            format_grid.setVerticalSpacing(2)  # as tight as the Mac draws them
         layout.addWidget(formats)
 
         # --- common options ----------------------------------------------------------------------
         options = QGroupBox('Options')
         option_form = QFormLayout(options)
+        mac_form(option_form)
         self.units_combo = QComboBox()
         for unit in settings_module.UNITS:
             self.units_combo.addItem(UNIT_LABELS.get(unit, unit), unit)
@@ -1129,6 +1142,10 @@ def main():
     QApplication.setApplicationName(APP_NAME)
     app = QApplication.instance() or QApplication([APP_NAME])
     app.setApplicationVersion(__version__)
+    if sys.platform != 'darwin':
+        # Windows and Linux: draw the window the way it looks on a Mac (see mac_look.py).
+        from rawlidarprocessor import mac_look
+        mac_look.apply(app)
     window = MainWindow()
     window.show()
     window.raise_()
