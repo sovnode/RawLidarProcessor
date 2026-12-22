@@ -43,7 +43,7 @@ class Cancelled(Exception):
 class Capture:
     folder: Path
     lidar_bags: list
-    image_bag: Path
+    image_bags: list     # long scans are split over several
     calibration: Path
 
     @property
@@ -56,15 +56,15 @@ def find_capture(folder):
     folder = Path(folder)
     if not folder.is_dir():
         raise PipelineError(f'Not a folder: {folder}')
-    lidar, image = sorted(folder.glob('LIDAR_*.bag')), sorted(folder.glob('IMAGE_*.bag'))
+    def part(path):  # ..._2.bag before ..._10.bag
+        return [int(piece) if piece.isdigit() else -1 for piece in path.stem.split('_')], path.name
+    lidar, image = (sorted(folder.glob(f'{kind}_*.bag'), key=part) for kind in ('LIDAR', 'IMAGE'))
     calibration = folder / 'calibration' / 'calib.json'
     missing = [name for name, found in (('LIDAR_*.bag', lidar), ('IMAGE_*.bag', image),
                                         ('calibration/calib.json', calibration.is_file())) if not found]
     if missing:
         raise PipelineError(f'{folder.name} is not an Eagle capture folder: missing {", ".join(missing)}')
-    if len(image) > 1:
-        raise PipelineError('Captures with more than one IMAGE bag are not supported yet')
-    return Capture(folder, lidar, image[0], calibration)
+    return Capture(folder, lidar, image, calibration)
 
 
 def tool(name):
@@ -220,7 +220,7 @@ def run(capture_dir, output_dir, settings=None, progress=None, cancel=None, gate
     wait_for('color')
     step('color', None, 'Extracting camera frames')
     from raven_app.eagle_cameras import colorize
-    color = colorize(cloud_dir, capture.image_bag, capture.calibration, work,
+    color = colorize(cloud_dir, capture.image_bags, capture.calibration, work,
                      time_window=settings['time_window_s'] or None)
     report['color'] = {k: v for k, v in color.items() if k != 'output'}
     step('color', 1.0, f'{color["colored_fraction"]:.0%} of points coloured')

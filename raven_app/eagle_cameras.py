@@ -19,8 +19,10 @@ CAMERAS = ('front', 'right', 'back', 'left')
 EAGLE_MAX_ROTATIONS = {'front': 180, 'right': 180}
 
 
-def extract_frames(image_bag, output_dir, cameras=CAMERAS):
+def extract_frames(image_bags, output_dir, cameras=CAMERAS):
     """Write every camera frame as the JPEG stored in the bag (no re-encode).
+
+    image_bags is one bag, or the list of consecutive bags the scanner splits a long scan into.
 
     Returns {camera: [(relative path, header time in seconds), ...]} and caches it in
     frames.json so a second call does not read the bag again.
@@ -37,15 +39,16 @@ def extract_frames(image_bag, output_dir, cameras=CAMERAS):
     frames = {camera: [] for camera in cameras}
     for camera in cameras:
         (output_dir / camera).mkdir(parents=True, exist_ok=True)
-    with AnyReader([Path(image_bag)]) as reader:
-        connections = [c for c in reader.connections if c.topic in topics]
-        for connection, _, raw in reader.messages(connections=connections):
-            message = reader.deserialize(raw, connection.msgtype)
-            camera = topics[connection.topic]
-            stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
-            name = f'{camera}/{len(frames[camera]):06d}.jpg'
-            (output_dir / name).write_bytes(bytes(message.data))
-            frames[camera].append((name, stamp))
+    for bag in [image_bags] if isinstance(image_bags, (str, Path)) else image_bags:
+        with AnyReader([Path(bag)]) as reader:
+            connections = [c for c in reader.connections if c.topic in topics]
+            for connection, _, raw in reader.messages(connections=connections):
+                message = reader.deserialize(raw, connection.msgtype)
+                camera = topics[connection.topic]
+                stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+                name = f'{camera}/{len(frames[camera]):06d}.jpg'
+                (output_dir / name).write_bytes(bytes(message.data))
+                frames[camera].append((name, stamp))
     index.write_text(json.dumps(frames))
     return frames
 
@@ -143,7 +146,7 @@ def write_ply(path, points, rgb):
         vertex.tofile(stream)
 
 
-def colorize(slam_dir, image_bag, calib_json, output_dir, cameras=CAMERAS, time_window=None,
+def colorize(slam_dir, image_bags, calib_json, output_dir, cameras=CAMERAS, time_window=None,
              time_offset=0.0, stride=1, trajectory_name=None, rotations=EAGLE_MAX_ROTATIONS):
     """Colorize slam_dir/pcd/all_raw_points.pcd; returns a report dict."""
     from raven_app.time_gating import DEFAULT_TIME_WINDOW_S, point_scan_times
@@ -158,7 +161,7 @@ def colorize(slam_dir, image_bag, calib_json, output_dir, cameras=CAMERAS, time_
         report[name + '_seconds'] = round(now - clock, 2)
         clock = now
 
-    frames = extract_frames(image_bag, output_dir / 'images', cameras)
+    frames = extract_frames(image_bags, output_dir / 'images', cameras)
     lap('extract')
     trajectories = sorted((slam_dir / 'result').glob('*.txt'))
     trajectory_path = slam_dir / 'result' / trajectory_name if trajectory_name else trajectories[0]

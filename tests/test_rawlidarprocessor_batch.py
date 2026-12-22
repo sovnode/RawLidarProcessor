@@ -396,3 +396,13 @@ def test_child_stops_with_its_helpers_when_the_parent_goes(tmp_path):
     while time.monotonic() < deadline and _alive(helper):
         time.sleep(0.05)
     assert not _alive(helper)
+
+
+def test_split_bags_are_read_in_recording_order(tmp_path):
+    from rawlidarprocessor import pipeline
+    (tmp_path / 'calibration').mkdir()
+    (tmp_path / 'calibration' / 'calib.json').write_text('{}')
+    for name in ('LIDAR_20200101000000_0', *(f'IMAGE_20200101000000_{n}' for n in (0, 1, 2, 10))):
+        (tmp_path / f'{name}.bag').write_bytes(b'')
+    capture = pipeline.find_capture(tmp_path)
+    assert [p.stem.rsplit('_', 1)[1] for p in capture.image_bags] == ['0', '1', '2', '10']
