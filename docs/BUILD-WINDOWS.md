@@ -7,6 +7,9 @@ passed, and the two test scans matched RayStudio's clouds to about 1.5 cm (media
 See "Without the Vulkan SDK" below for what that PC needed. Items in the "Untested on Windows"
 list at the end that were not part of that run are still unchecked.
 
+**Before you commit anything from this PC,** follow "No personal information in this repository" in
+[CLAUDE.md](../CLAUDE.md): set the public git identity in this clone first.
+
 ## What gets built
 
 RawLidarProcessor turns a 3DMakerPro Eagle Max capture folder (`LIDAR_*.bag`, `IMAGE_*.bag`,
