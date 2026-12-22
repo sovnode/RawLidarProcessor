@@ -22,6 +22,8 @@ from PyQt6.QtWidgets import (
 
 from . import APP_NAME, __version__, batch, pipeline, settings as settings_module
 
+STEAM_LABELS = {'off': 'Off: keep every point', 'gentle': 'Gentle: most of it, safer for wires',
+                'standard': 'Standard: nearly all of it'}
 NOISE_LABELS = {'off': 'Off: keep every point', 'light': 'Light: lone points (like RayStudio)',
                 'standard': 'Standard: also small floating clumps', 'strong': 'Strong: also thin haze'}
 SMOOTH_LABELS = {'off': 'Off: raw measurements', 'gentle': 'Gentle: flat surfaces only',
@@ -355,7 +357,18 @@ class MainWindow(QMainWindow):
             'and AutoCAD. RayStudio thins every scan: on a 4.5-minute test scan its cloud holds 18 M '
             'points against 49 M here. On that scan 1 cm keeps 37 M points and 2 cm keeps 23 M.'
             '<br><br>Adds about 30 seconds. Off keeps every point the scanner measured.')
-        # Noise filter and smoothing levels (added on the Mac 2026-12-22)
+        # Steam filter, noise filter and smoothing levels (added on the Mac 2026-12-22)
+        self.steam_combo = QComboBox()
+        for level in settings_module.STEAM_CHOICES:
+            self.steam_combo.addItem(STEAM_LABELS[level], level)
+        self.steam_combo.setToolTip(
+            '<b>Steam filter</b> (off by default)<br>Removes steam plumes, and may help with smoke and dust. '
+            'Points are only dropped, never moved.<br><br>Steam returns almost no laser light, and it drifts, '
+            'so each spot is hit during a few seconds only. A point is dropped only when both are true around '
+            'it.<br><br>On a 9.5-minute test scan <b>Standard</b> removed 99% of a plume and <b>Gentle</b> '
+            '93%, with less than 0.1% of the building. Both can also remove the far ends of overhead wires, '
+            'thin distant treetops, and other dim things you only passed briefly: Standard 6% of the trees '
+            'and wires there, Gentle 2.5%.<br><br>Adds about 25 seconds on that scan.')
         self.noise_combo = QComboBox()
         for level in settings_module.NOISE_CHOICES:
             self.noise_combo.addItem(NOISE_LABELS[level], level)
@@ -379,14 +392,20 @@ class MainWindow(QMainWindow):
             'minutes, more for Strong.')
         self.level_floor_box = QCheckBox('Level the floor')
         self.square_walls_box = QCheckBox('Square the walls to the axes')
-        option_form.addRow('Units:', self.units_combo)
-        option_form.addRow('Origin:', self.origin_combo)
-        option_form.addRow('Colour from:', self.color_combo)
-        for text, combo in (('Noise filter:', self.noise_combo), ('Thinning:', self.thin_combo),
-                            ('Smoothing:', self.smooth_combo)):
+        # two per row, so the window still fits a 14-inch laptop screen
+        pairs = QGridLayout()
+        for at, (text, combo) in enumerate((
+                ('Units:', self.units_combo), ('Origin:', self.origin_combo),
+                ('Colour from:', self.color_combo), ('Steam filter:', self.steam_combo),
+                ('Noise filter:', self.noise_combo), ('Thinning:', self.thin_combo),
+                ('Smoothing:', self.smooth_combo))):
             label = QLabel(text)
             label.setToolTip(combo.toolTip())
-            option_form.addRow(label, combo)
+            pairs.addWidget(label, at // 2, at % 2 * 2)
+            pairs.addWidget(combo, at // 2, at % 2 * 2 + 1)
+        pairs.setColumnStretch(1, 1)
+        pairs.setColumnStretch(3, 1)
+        option_form.addRow(pairs)
         checks = QHBoxLayout()
         checks.addWidget(self.level_floor_box)
         checks.addWidget(self.square_walls_box)
@@ -476,6 +495,8 @@ class MainWindow(QMainWindow):
             lambda: self.set_setting('color_source', self.color_combo.currentData()))
         self.thin_combo.currentIndexChanged.connect(
             lambda: self.set_setting('thin_spacing_cm', self.thin_combo.currentData()))
+        self.steam_combo.currentIndexChanged.connect(
+            lambda: self.set_setting('steam_filter', self.steam_combo.currentData()))
         self.noise_combo.currentIndexChanged.connect(
             lambda: self.set_setting('noise_filter', self.noise_combo.currentData()))
         self.smooth_combo.currentIndexChanged.connect(
@@ -566,8 +587,8 @@ class MainWindow(QMainWindow):
     def load_settings_into_widgets(self):
         """Show self.settings in every widget without triggering saves."""
         widgets = [*self.format_boxes.values(), self.units_combo, self.origin_combo, self.color_combo,
-                   self.level_floor_box, self.square_walls_box, self.noise_combo, self.thin_combo,
-                   self.smooth_combo]
+                   self.level_floor_box, self.square_walls_box, self.steam_combo, self.noise_combo,
+                   self.thin_combo, self.smooth_combo]
         for widget in widgets:
             widget.blockSignals(True)
         try:
@@ -575,7 +596,8 @@ class MainWindow(QMainWindow):
                 box.setChecked(bool(self.settings['formats'].get(ext)))
             for combo, key in ((self.units_combo, 'units'), (self.origin_combo, 'origin'),
                                (self.color_combo, 'color_source'), (self.thin_combo, 'thin_spacing_cm'),
-                               (self.noise_combo, 'noise_filter'), (self.smooth_combo, 'smooth')):
+                               (self.steam_combo, 'steam_filter'), (self.noise_combo, 'noise_filter'),
+                               (self.smooth_combo, 'smooth')):
                 index = combo.findData(self.settings[key])
                 combo.setCurrentIndex(max(index, 0))
             self.level_floor_box.setChecked(self.settings['level_floor'])
@@ -838,7 +860,8 @@ class MainWindow(QMainWindow):
     def _set_inputs_enabled(self, enabled):
         for widget in (self.capture_edit, self.capture_button, self.add_button, self.output_edit, self.output_button,
                        self.units_combo, self.origin_combo, self.color_combo, self.level_floor_box,
-                       self.square_walls_box, self.noise_combo, self.thin_combo, self.smooth_combo,
+                       self.square_walls_box, self.steam_combo, self.noise_combo, self.thin_combo,
+                       self.smooth_combo,
                        self.settings_button,
                        self.restore_action,
                        *self.format_boxes.values()):

@@ -227,13 +227,14 @@ def run(capture_dir, output_dir, settings=None, progress=None, cancel=None, gate
 
     wait_for('export')
     cloud = work / 'colored.ply'
-    if (settings['thin_spacing_cm'] or settings['noise_filter'] != 'off' or settings['smooth'] != 'off'):
+    if settings['thin_spacing_cm'] or any(settings[key] != 'off' for key in ('steam_filter', 'noise_filter', 'smooth')):
         # optional, off by default: RayStudio-style clean-up (refine.py)
         from . import refine
         step('export', 0.0, 'Cleaning up the cloud')
         try:
             report['refine'] = refine.refine(cloud, work / 'refined.ply', settings,
-                                             progress=lambda f, m: step('export', None, m), cancel=cancel)
+                                             progress=lambda f, m: step('export', None, m), cancel=cancel,
+                                             slam_dir=cloud_dir)
         except refine.Cancelled:
             raise Cancelled()
         except ValueError as error:

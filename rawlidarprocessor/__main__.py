@@ -30,6 +30,8 @@ def main(argv=None):
     parser.add_argument('--origin', choices=settings_module.ORIGINS)
     parser.add_argument('--no-level', action='store_true'), parser.add_argument('--no-square', action='store_true')
     parser.add_argument('--loop-closure', action='store_true')
+    parser.add_argument('--steam-filter', choices=settings_module.STEAM_CHOICES, metavar='LEVEL',
+                        help='Remove steam, smoke and dust: ' + ', '.join(settings_module.STEAM_CHOICES) + ' (default: off)')
     parser.add_argument('--noise-filter', choices=settings_module.NOISE_CHOICES, metavar='LEVEL',
                         help='Remove stray points: ' + ', '.join(settings_module.NOISE_CHOICES) + ' (default: off)')
     parser.add_argument('--thin', type=float, metavar='CM', choices=settings_module.THIN_CHOICES_CM,
@@ -66,6 +68,8 @@ def main(argv=None):
         settings['loop_closure'] = True
     if args.thin is not None:
         settings['thin_spacing_cm'] = args.thin
+    if args.steam_filter is not None:
+        settings['steam_filter'] = args.steam_filter
     if args.noise_filter is not None:
         settings['noise_filter'] = args.noise_filter
     if args.smooth is not None:

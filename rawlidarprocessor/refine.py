@@ -1,13 +1,17 @@
-"""Optional clean-up of the coloured cloud before export: noise filter, thinning, smoothing.
+"""Optional clean-up of the coloured cloud before export: steam filter, noise filter, thinning, smoothing.
 
-All are off by default. RayStudio does all three on every scan; here they are choices.
+All are off by default. RayStudio does the last three on every scan; here they are choices.
 
+    drop_steam(points, intensity, times, level)   mask of the points to keep
     drop_noise(points, level)         mask of the points to keep
     thin(points, rgb, spacing_m)      keep one measured point per cube of spacing_m
     smooth(points, cancel=None)       move points on flat surfaces onto their local plane
     refine(ply_in, ply_out, settings, progress=None, cancel=None) -> summary dict
 
-They run in that order, so the noise filter always judges the full-density cloud.
+They run in that order, so both filters always judge the full-density cloud.
+
+The steam filter removes steam, smoke and dust: it returns almost no light, and it drifts, so each
+spot in the air is hit during a few seconds only. A point goes only when both hold around it.
 
 The filter only removes points: stray ones with (almost) nothing around them, and at the higher
 levels small clumps floating free of everything else. Thinning keeps real measured points (the
@@ -40,6 +44,17 @@ NOISE_LEVELS = {
     'strong': NoiseLevel(15, 500),
 }
 NOISE_CELL_M = 0.05
+
+
+@dataclass(frozen=True)
+class SteamLevel:
+    intensity: float     # mean laser return (0..255) around the point is below this ...
+    seconds: int         # ... and no cube there was hit in more than this many separate seconds
+
+
+#: tuned on one plume over a yard: gentle took 93% of it, standard 99%
+STEAM_LEVELS = {'gentle': SteamLevel(6.0, 3), 'standard': SteamLevel(6.0, 5)}
+STEAM_CELL_M = 0.10       # judged over the 30 cm block around each point
 CLUMP_CELL_M = 0.10
 
 
@@ -146,6 +161,67 @@ def _neighbour_cubes(keys, strides, both_ways):
                 at = np.minimum(np.searchsorted(keys, keys + offset), len(keys) - 1)
                 hit = np.flatnonzero(keys[at] == keys + offset)
                 yield hit, at[hit]
+
+
+def drop_steam(points, intensity, times, level, cancel=None):
+    """Mask of the points to keep: False where the surroundings are both very dim and briefly seen.
+
+    times are the scan times in seconds, in ascending order, one per point.
+    """
+    rule = STEAM_LEVELS[level]
+    if len(points) == 0:
+        return np.ones(0, dtype=bool), {'steam_points': 0}
+    keys, strides, cube, count = _cells(points, STEAM_CELL_M)
+    light = np.bincount(cube, weights=np.nan_to_num(intensity), minlength=len(keys))
+    second = np.floor(times - times[0]).astype(np.int64)
+    edges = np.concatenate([[0], np.flatnonzero(np.diff(second)) + 1, [len(points)]])
+    seconds = np.zeros(len(keys), dtype=np.int64)
+    for start, end in zip(edges[:-1], edges[1:]):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        seconds[np.unique(cube[start:end])] += 1
+    around, light_around, longest = count.astype(np.int64), light.copy(), seconds.copy()
+    for source, target in _neighbour_cubes(keys, strides, both_ways=True):
+        around[source] += count[target]
+        light_around[source] += light[target]
+        longest[source] = np.maximum(longest[source], seconds[target])
+    steam = (light_around < rule.intensity * around) & (longest <= rule.seconds)
+    keep = ~steam[cube]
+    return keep, {'steam_points': int(len(keep) - keep.sum())}
+
+
+def _laser_returns(slam_dir, points):
+    """Intensity and scan time of every point of the coloured cloud, from the map it was made from."""
+    from raven_app.time_gating import point_scan_times
+    path = Path(slam_dir) / 'pcd' / 'all_raw_points.pcd'
+    header = {}
+    with open(path, 'rb') as stream:
+        while 'DATA' not in header:
+            line = stream.readline()
+            if not line:
+                raise ValueError(f'{path.name} has no PCD header')
+            name, _, value = line.decode('ascii', 'replace').strip().partition(' ')
+            header[name] = value
+        offset = stream.tell()
+    fields = header['FIELDS'].split()
+    if 'intensity' not in fields:
+        raise ValueError('The steam filter needs the laser intensity, which this map does not hold')
+    raw = np.memmap(path, dtype='<f4', mode='r', offset=offset, shape=(int(header['POINTS']), len(fields)))
+    axes, column = [fields.index(axis) for axis in 'xyz'], fields.index('intensity')
+    finite, intensity, same, at = np.empty(len(raw), bool), [], True, 0
+    for start in range(0, len(raw), 4_000_000):
+        block = np.array(raw[start:start + 4_000_000])
+        good = np.isfinite(block[:, axes]).all(axis=1)
+        finite[start:start + len(block)] = good
+        intensity.append(block[good, column])
+        some = block[good][::1000][:, axes]
+        mine = points[at:at + int(good.sum())][::1000]
+        same = same and some.shape == mine.shape and np.allclose(some, mine, atol=1e-3)
+        at += int(good.sum())
+    times = point_scan_times(slam_dir, finite) if same and at == len(points) else None
+    if times is None:
+        raise ValueError('The steam filter cannot match this cloud to its scan times; process the capture again')
+    return np.concatenate(intensity), times
 
 
 def drop_noise(points, level, cancel=None):
@@ -277,10 +353,14 @@ def smooth(points, cancel=None, progress=None, level='gentle', threads=0):
                  'mean_move_mm': round(1000 * total_move / max(1, len(out)), 2)}
 
 
-def refine(ply_in, ply_out, settings, progress=None, cancel=None):
-    """Filter, thin and/or smooth ply_in into ply_out as the settings say; returns a summary."""
+def refine(ply_in, ply_out, settings, progress=None, cancel=None, slam_dir=None):
+    """Filter, thin and/or smooth ply_in into ply_out as the settings say; returns a summary.
+
+    The steam filter also needs slam_dir, the map ply_in was coloured from.
+    """
     from raven_app.eagle_cameras import write_ply
     started = time.perf_counter()
+    steam = settings.get('steam_filter') or 'off'
     noise = settings.get('noise_filter') or 'off'
     spacing_m = float(settings.get('thin_spacing_cm') or 0) / 100
     level = settings.get('smooth') or 'off'
@@ -293,6 +373,11 @@ def refine(ply_in, ply_out, settings, progress=None, cancel=None):
         if progress:
             progress(fraction, message)
 
+    if steam != 'off':
+        step('Removing steam')
+        keep, removed = drop_steam(points, *_laser_returns(slam_dir, points), steam, cancel)
+        points, rgb = points[keep], rgb[keep]
+        summary['steam_filter'] = {'level': steam, **removed}
     if noise != 'off':
         step('Removing stray points')
         keep, removed = drop_noise(points, noise, cancel)
@@ -308,7 +393,7 @@ def refine(ply_in, ply_out, settings, progress=None, cancel=None):
         points, summary['smooth'] = smooth(points, cancel, lambda f: step(label, f), level,
                                              int(settings.get('threads') or 0))
     if len(points) == 0:
-        raise ValueError('The noise filter removed every point; choose a lighter level')
+        raise ValueError('The filters removed every point; choose a lighter level')
     summary['points_after'] = int(len(points))
     write_ply(Path(ply_out), points, rgb)
     summary['seconds'] = round(time.perf_counter() - started, 1)

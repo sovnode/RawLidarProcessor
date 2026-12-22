@@ -11,6 +11,35 @@ Rules for Windows work (set by the user on 2026-12-17):
 
 ---
 
+## 2026-12-22 · Steam filter (made on the Mac, to check on Windows)
+
+What: a new clean-up option, off by default, that runs before the noise filter. For the 30 cm block around each
+point it takes the mean laser intensity and the largest number of separate seconds in which any 10 cm cube there
+was hit. The point goes when the mean is under 6 (of 255) and that number is at most 3 (gentle) or 5 (standard).
+Intensity and time come from the map the cloud was coloured from (`pcd/all_raw_points.pcd`, `scan_ranges.csv`);
+if the two do not match point for point the run stops with a message.
+
+Files: `refine.py` (`drop_steam`), `settings.py` (`steam_filter`), `pipeline.py`, `__main__.py` (`--steam-filter
+LEVEL`), `gui.py` (row with hover box), `tests/test_rawlidarprocessor_refine.py`.
+
+Measured on the Mac, 9.5-minute scan with a steam plume over a yard, 97 M points:
+- Standard removed 99% of the plume, gentle 93%. Trees and wires behind the fence lost 6.0% and 2.5%, the building
+  under 0.1%. The noise filter alone took 41% (light), 75% (standard) and 97% (strong) of the plume, and strong
+  took 31% of the trees and wires near it.
+- Tuned on this one plume. Two scans without a known plume lost 0.5% and 0.1% of their points at standard.
+- Exported with `--steam-filter standard --noise-filter light --thin 2 --smooth standard` against the same run without
+  the steam filter: plume points -99.5%, trees and wires -8.3%, building -0.14%, yard -0.21%, far walls -0.33%.
+  A small wisp low over the yard stayed.
+- The filter took 23 s; the whole run peaked at 8.8 GB.
+
+Windows test:
+1. `python -m pytest tests/test_rawlidarprocessor_refine.py tests/test_rawlidarprocessor_gui.py`
+2. Open the window: Options now shows two choices per row, so the window is shorter than before. Steam filter has
+   a hover box, and no label is cut off.
+3. Run a capture with `--steam-filter standard`; the report's `refine` part lists `steam_points`. This also checks
+   that the Vulkan colour step keeps the points in map order.
+- [ ] Checked on Windows:
+
 ## 2026-12-22 · Noise filter and smoothing levels (made on the Mac, to check on Windows)
 
 What:

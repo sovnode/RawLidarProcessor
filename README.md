@@ -51,11 +51,12 @@ the output folder:
 
 ### Cleaning up the cloud
 
-Three options clean the coloured cloud before it is written. All are off by default, so the
+Four options clean the coloured cloud before it is written. All are off by default, so the
 output is every point as the scanner measured it.
 
 | Option | Command line | What it does |
 |---|---|---|
+| Steam filter | `--steam-filter gentle`, `standard` | Removes steam plumes, and may help with smoke and dust: points whose surroundings return almost no laser light and were hit during a few seconds only. On one test plume gentle removed 93% and standard 99%. It can also remove the far ends of overhead wires, thin distant treetops, and other dim things passed only briefly. |
 | Noise filter | `--noise-filter light`, `standard`, `strong` | Removes stray points hanging in the air. Light drops only points with next to nothing around them, as RayStudio does. Standard and strong also drop loose groups and small floating clumps; strong can remove real but sparsely scanned things, such as distant wires. |
 | Thinning | `--thin CM` (0.5, 1, 2, 3 or 5) | Keeps one measured point per cube of that size. |
 | Smoothing | `--smooth gentle`, `standard`, `strong` | Pulls points onto the surface around them. Gentle works on flat surfaces only. Standard is closest to RayStudio and also follows curved surfaces. Strong is cleaner still, but shrinks pipes under about 10 cm across and softens corners. |

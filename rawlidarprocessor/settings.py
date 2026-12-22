@@ -38,6 +38,7 @@ DEFAULTS = {
     'normals': True,
     'color_source': 'eagle',
     'loop_closure': False,
+    'steam_filter': 'off',      # drop steam, smoke and dust: off, gentle or standard (see refine.py)
     'noise_filter': 'off',      # drop stray points: off, light, standard or strong (see refine.py)
     'thin_spacing_cm': 0.0,     # 0 = keep every point; else one point per cube this size (see refine.py)
     'smooth': 'off',            # move points onto their local surface: off, gentle, standard or strong
@@ -51,7 +52,8 @@ DEFAULTS = {
 }
 #: thinning choices in centimetres (0 = off); refine.py keeps its own copy
 THIN_CHOICES_CM = (0.0, 0.5, 1.0, 2.0, 3.0, 5.0)
-#: levels of the noise filter and of smoothing; refine.py holds what each one does
+#: levels of the steam filter, the noise filter and smoothing; refine.py holds what each one does
+STEAM_CHOICES = ('off', 'gentle', 'standard')
 NOISE_CHOICES = ('off', 'light', 'standard', 'strong')
 SMOOTH_CHOICES = ('off', 'gentle', 'standard', 'strong')
 #: choices for batch_jobs offered in the window and on the command line
@@ -106,7 +108,8 @@ def load():
         settings['color_source'] = DEFAULTS['color_source']
     if settings['thin_spacing_cm'] not in THIN_CHOICES_CM:
         settings['thin_spacing_cm'] = DEFAULTS['thin_spacing_cm']
-    for key, choices in (('noise_filter', NOISE_CHOICES), ('smooth', SMOOTH_CHOICES)):
+    for key, choices in (('steam_filter', STEAM_CHOICES), ('noise_filter', NOISE_CHOICES),
+                         ('smooth', SMOOTH_CHOICES)):
         if settings[key] not in choices:
             settings[key] = DEFAULTS[key]
     if not 0 <= settings['batch_jobs'] <= MAX_BATCH_JOBS:

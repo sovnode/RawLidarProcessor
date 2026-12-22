@@ -124,3 +124,65 @@ def test_command_line_levels(extra, noise, smooth, monkeypatch, tmp_path):
     monkeypatch.setattr(cli, '_single', lambda capture, output, settings: seen.update(settings) or 0)
     cli.main([*extra, str(tmp_path / 'missing'), str(tmp_path / 'out')])       # a bare --smooth before the folders
     assert seen['noise_filter'] == noise and seen['smooth'] == smooth
+
+
+def _scene():
+    """A dim wall seen all the time, a bright sign seen briefly, and drifting dim steam; 20 s."""
+    rng = np.random.default_rng(6)
+    parts = []
+    for second in range(20):
+        wall = np.column_stack([np.zeros(2000), rng.uniform(0, 2, 2000), rng.uniform(0, 2, 2000)])
+        steam = rng.uniform(0, 1, (60, 3)) * [0.5, 2, 1] + [3 + 0.5 * second, 0, 3]
+        sign = np.column_stack([np.full(300, 5.0), rng.uniform(5, 6, 300), rng.uniform(0, 1, 300)]) if second == 4 \
+            else np.zeros((0, 3))
+        for kind, xyz, light in ((0, wall, 2.0), (1, steam, 1.0), (2, sign, 80.0)):
+            parts.append(np.column_stack([xyz, np.full(len(xyz), light), np.full(len(xyz), second + 0.5),
+                                          np.full(len(xyz), kind)]))
+    scene = np.vstack(parts)
+    return scene[:, :3].astype(np.float32), scene[:, 3].astype(np.float32), scene[:, 4], scene[:, 5].astype(int)
+
+
+@pytest.mark.parametrize('level', settings_module.STEAM_CHOICES[1:])
+def test_steam_filter_drops_only_what_is_dim_and_brief(level):
+    points, intensity, times, kind = _scene()
+    keep, summary = refine.drop_steam(points, intensity, times, level)
+    assert not keep[kind == 1].any()
+    assert keep[kind == 0].all() and keep[kind == 2].all()
+    assert summary == {'steam_points': int((kind == 1).sum())}
+
+
+def _write_map(folder, points, intensity, times):
+    (folder / 'pcd').mkdir(parents=True)
+    raw = np.column_stack([points, intensity]).astype('<f4')
+    bad = np.full((1, 4), np.nan, '<f4')                            # the colour step drops such rows
+    raw = np.vstack([raw[:5], bad, raw[5:]])
+    times = np.insert(times, 5, times[4])
+    header = (f'VERSION 0.7\nFIELDS x y z intensity\nSIZE 4 4 4 4\nTYPE F F F F\nCOUNT 1 1 1 1\nWIDTH {len(raw)}\n'
+              f'HEIGHT 1\nPOINTS {len(raw)}\nDATA binary\n')
+    (folder / 'pcd' / 'all_raw_points.pcd').write_bytes(header.encode() + raw.tobytes())
+    stamps, starts, counts = np.unique(times, return_index=True, return_counts=True)
+    np.savetxt(folder / 'scan_ranges.csv', np.column_stack([stamps, starts, counts]), delimiter=',',
+               header='timestamp,point_start,point_count', comments='', fmt='%.3f')
+
+
+def test_refine_reads_intensity_and_time_from_the_map(tmp_path):
+    from raven_app.eagle_cameras import write_ply
+    points, intensity, times, kind = _scene()
+    _write_map(tmp_path / 'slam', points, intensity, times)
+    write_ply(tmp_path / 'in.ply', points, np.zeros((len(points), 3), np.uint8))
+    summary = refine.refine(tmp_path / 'in.ply', tmp_path / 'out.ply', {'steam_filter': 'standard'},
+                            slam_dir=tmp_path / 'slam')
+    assert summary['points_after'] == (kind != 1).sum()
+    write_ply(tmp_path / 'other.ply', points[::-1], np.zeros((len(points), 3), np.uint8))
+    with pytest.raises(ValueError, match='match'):                  # a cloud from another map
+        refine.refine(tmp_path / 'other.ply', tmp_path / 'out.ply', {'steam_filter': 'standard'},
+                      slam_dir=tmp_path / 'slam')
+
+
+def test_command_line_steam_filter(monkeypatch, tmp_path):
+    from rawlidarprocessor import __main__ as cli
+    monkeypatch.setenv('RAWLIDARPROCESSOR_SETTINGS', str(tmp_path / 's.json'))
+    seen = {}
+    monkeypatch.setattr(cli, '_single', lambda capture, output, settings: seen.update(settings) or 0)
+    cli.main(['--steam-filter', 'gentle', str(tmp_path / 'missing'), str(tmp_path / 'out')])
+    assert seen['steam_filter'] == 'gentle' and settings_module.DEFAULTS['steam_filter'] == 'off'
