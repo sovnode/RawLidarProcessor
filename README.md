@@ -26,7 +26,7 @@ on, loop closure off, no clean-up, 6 s colour time window, all CPU cores, workin
 | Platform | Status |
 |---|---|
 | macOS, Apple Silicon | Working. A 3-minute scan was processed in about 140 s on an Apple M1 Pro. |
-| Windows 10/11 x64 | Working. Built from source on Windows 11 (Visual Studio 2026, no Vulkan SDK needed). The 4.5-minute, 49-million-point scan was processed in about 10 min on an Intel i7-11850H with an NVIDIA T1200 (4 GB), against 39 min in RayStudio on the same PC. |
+| Windows 10/11 x64 | Working. Built from source on Windows 11 (Visual Studio 2026, no Vulkan SDK needed). The 4.5-minute, 49-million-point scan was processed in about 10 min on an 8-core laptop with a 4 GB NVIDIA GPU, against 39 min in RayStudio on the same PC. |
 
 ### Several captures at once
 

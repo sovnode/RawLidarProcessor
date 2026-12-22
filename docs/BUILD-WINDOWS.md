@@ -2,7 +2,7 @@
 
 Written for someone (or a Claude Code session) on a Windows 10/11 x64 PC with no other context.
 Follow the steps in order. Each step says what you should see. **First run on Windows on
-2026-12-16** (Windows 11, Visual Studio 2026, NVIDIA T1200): the build and all 7 smoke checks
+2026-12-16** (Windows 11, Visual Studio 2026, NVIDIA GPU): the build and all 7 smoke checks
 passed, and the two test scans matched RayStudio's clouds to about 1.5 cm (median).
 See "Without the Vulkan SDK" below for what that PC needed. Items in the "Untested on Windows"
 list at the end that were not part of that run are still unchecked.
@@ -70,7 +70,7 @@ values only reach new terminals.
 ### Without the Vulkan SDK, and on PCs where Defender blocks new programs
 
 Built and run this way on 2026-12-16 (Windows 11, Visual Studio 2026 Community, its own CMake
-4.2.3, NVIDIA T1200): all 7 smoke checks passed with the engines built from source.
+4.2.3, NVIDIA GPU): all 7 smoke checks passed with the engines built from source.
 
 - **No Vulkan SDK needed.** When `VULKAN_SDK` is not set, the script takes the Vulkan headers from
   vcpkg (`vulkan-headers`), makes `build\vulkan-import\vulkan-1.lib` from the GPU driver's
@@ -80,7 +80,7 @@ Built and run this way on 2026-12-16 (Windows 11, Visual Studio 2026 Community, 
 - **Eigen is pinned to 3.4.1** with the overlay port in `tools\vcpkg-overlays\eigen3` (vcpkg now
   ships Eigen 5, which breaks PCL 1.15 and the legacy Sophus, as on the Mac).
 - **CMake:** with none on `PATH`, the script uses the one that ships with Visual Studio.
-- **Defender's "block executables unless prevalent" rule** (common on company PCs) blocks every
+- **Defender's "block executables unless prevalent" rule**, where it is on, blocks every
   program compiled on the PC ("Access is denied", event 1121 in
   Microsoft-Windows-Windows Defender/Operational). Nothing built locally runs during the build
   any more (that is why the Vulkan loader and glslc are not built). To run the engines, a user
