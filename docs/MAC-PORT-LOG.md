@@ -11,6 +11,36 @@ Rules for Windows work (set by the user on 2026-12-17):
 
 ---
 
+## 2026-12-22 · Noise filter and smoothing levels (made on the Mac, to check on Windows)
+
+What:
+- **Noise filter** (new, off by default): light, standard, strong. Counts the points in the 15 cm block around
+  each point and drops those with fewer than 2, 5 or 15 others; standard and strong also drop free-floating
+  clumps under 50 or 500 points. Runs before thinning. Light follows RayStudio, which dropped every point with
+  no neighbour within 10 cm.
+- **Smoothing** is now a level instead of a tick: gentle (what the tick did, unchanged), standard, strong.
+  Standard and strong fit second-order surfaces to averaged support points, so pipes keep their radius.
+  A saved tick becomes gentle; `--smooth` without a level still means gentle.
+
+Files: `refine.py`, `settings.py` (`noise_filter`, `smooth` is now text), `pipeline.py`, `__main__.py`
+(`--noise-filter LEVEL`, `--smooth [LEVEL]`), `gui.py` (three rows with hover boxes), `tests/test_rawlidarprocessor_refine.py`.
+
+Measured on the Mac:
+(Apple M1 Pro, 8 cores, 16 GB)
+- 3-minute scan, 23.2 M points: light, standard and strong noise filter remove 0.4%, 0.9% and 2.5% of the points.
+- Surface noise there (sigma over 48 neighbours, every cloud thinned to 1 cm, median): 10.5 mm raw, 5.3 mm with
+  `--noise-filter light --thin 1 --smooth standard`; RayStudio goes from 11.0 to 6.8 mm.
+- Clean-up time: 63 s for that run, 101 s for light + standard on 49 M points without thinning. Peak memory 5.7 GB.
+- Simulated pipes with 8 mm noise: standard keeps the radius within 2 mm from 10 cm diameter up, strong within 4 mm.
+  At 6 cm diameter the radius shrinks by 7 mm (standard) and 17 mm (strong).
+
+Windows test:
+1. `python -m pytest tests/test_rawlidarprocessor_refine.py tests/test_rawlidarprocessor_gui.py`
+2. Open the window: Options has Noise filter, Thinning and Smoothing rows, each with a hover box, and the window
+   still fits the screen (it is two rows taller).
+3. Run a capture with `--noise-filter light --thin 1 --smooth standard` and compare with the figures above.
+- [ ] Checked on Windows:
+
 ## 2026-12-17 · Thinning and smoothing (new feature, off by default)
 
 What: two RayStudio-style clean-up options, run between colouring and export (inside the "Writing point clouds"

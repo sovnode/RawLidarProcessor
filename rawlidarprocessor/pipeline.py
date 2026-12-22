@@ -227,15 +227,17 @@ def run(capture_dir, output_dir, settings=None, progress=None, cancel=None, gate
 
     wait_for('export')
     cloud = work / 'colored.ply'
-    if settings.get('thin_spacing_cm') or settings.get('smooth'):
-        # optional, off by default: RayStudio-style thinning and smoothing (refine.py)
+    if (settings['thin_spacing_cm'] or settings['noise_filter'] != 'off' or settings['smooth'] != 'off'):
+        # optional, off by default: RayStudio-style clean-up (refine.py)
         from . import refine
-        step('export', 0.0, 'Thinning and smoothing')
+        step('export', 0.0, 'Cleaning up the cloud')
         try:
             report['refine'] = refine.refine(cloud, work / 'refined.ply', settings,
                                              progress=lambda f, m: step('export', None, m), cancel=cancel)
         except refine.Cancelled:
             raise Cancelled()
+        except ValueError as error:
+            raise PipelineError(str(error))
         cloud = work / 'refined.ply'
     step('export', 0.0, 'Analysing the cloud')
     report['outputs'] = export(cloud, output_dir, capture.name, settings, progress, cancel,

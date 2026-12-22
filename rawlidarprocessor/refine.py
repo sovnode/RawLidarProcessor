@@ -1,17 +1,23 @@
-"""Optional clean-up of the coloured cloud before export: thinning and smoothing.
+"""Optional clean-up of the coloured cloud before export: noise filter, thinning, smoothing.
 
-Both are off by default. RayStudio does both on every scan (its final cloud of a 49 M point
-capture holds about 18 M points, and it writes a smoothed copy); here they are choices.
+All are off by default. RayStudio does all three on every scan; here they are choices.
 
+    drop_noise(points, level)         mask of the points to keep
     thin(points, rgb, spacing_m)      keep one measured point per cube of spacing_m
     smooth(points, cancel=None)       move points on flat surfaces onto their local plane
     refine(ply_in, ply_out, settings, progress=None, cancel=None) -> summary dict
 
-Thinning keeps real measured points (the one nearest each cube's centre), it does not
-average them, so colours stay as the cameras saw them. Smoothing fits planes over about 10 cm
-and moves each point onto them only where the surface is flat, by at most SMOOTH_MAX_MOVE_M,
-so edges, corners, pipes and cables keep their shape.
+They run in that order, so the noise filter always judges the full-density cloud.
+
+The filter only removes points: stray ones with (almost) nothing around them, and at the higher
+levels small clumps floating free of everything else. Thinning keeps real measured points (the
+one nearest each cube's centre), it does not average them, so colours stay as the cameras saw
+them. Smoothing fits planes and moves each point onto them only where the surface is flat, by
+a limited distance, so edges, corners, pipes and cables keep their shape.
 """
+import os
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import time
 from pathlib import Path
 
@@ -19,23 +25,67 @@ import numpy as np
 
 from .settings import THIN_CHOICES_CM  # noqa: F401  (offered in the window, centimetres, 0 = off)
 
-#: planes are fitted on a support cloud thinned to this spacing (metres) ...
-SMOOTH_SUPPORT_M = 0.025
-#: ... from this many support neighbours, which spans about 10 cm
-SMOOTH_NEIGHBOURS = 24
+
+@dataclass(frozen=True)
+class NoiseLevel:
+    neighbours: int      # drop points with fewer other points than this in the 15 cm block around them
+    clump: int           # drop free-floating clumps with fewer points than this (0 = keep all)
+
+
+#: 'light' follows RayStudio, which dropped every point that had no neighbour within 10 cm in its
+#: cloud of half this density (measured on its before and after clouds of the same scan)
+NOISE_LEVELS = {
+    'light': NoiseLevel(2, 0),
+    'standard': NoiseLevel(5, 50),
+    'strong': NoiseLevel(15, 500),
+}
+NOISE_CELL_M = 0.05
+CLUMP_CELL_M = 0.10
+
+
+@dataclass(frozen=True)
+class SmoothLevel:
+    support_m: float     # planes are fitted on a support cloud thinned to this spacing ...
+    neighbours: int      # ... from this many support neighbours
+    flat_full: float     # smallest spread / total below this: flat, full move
+    flat_none: float     # above this: edge or corner, no move; in between the move fades out
+    max_move_m: float    # never move a point further than this from where it was measured
+    passes: int
+    curved: bool         # fit gently curved surfaces to averaged support points instead of planes to
+                         # measured ones: cleaner, and pipes and tanks keep their radius
+
+
+SMOOTH_LEVELS = {
+    'gentle': SmoothLevel(0.025, 24, 0.12, 0.25, 0.02, 1, False),
+    'standard': SmoothLevel(0.025, 32, 0.12, 0.25, 0.02, 1, True),
+    'strong': SmoothLevel(0.025, 40, 0.16, 0.30, 0.03, 2, True),
+}
 #: each point is moved by the planes of this many nearby support points, blended
 SMOOTH_PLANES_PER_POINT = 4
-#: a patch counts as flat when its smallest spread is under FLAT_FULL of the total (full move),
-#: and as an edge or corner above FLAT_NONE (no move); in between the move fades out
-SMOOTH_FLAT_FULL = 0.12
-SMOOTH_FLAT_NONE = 0.25
-#: never move a point further than this (metres)
-SMOOTH_MAX_MOVE_M = 0.02
-CHUNK = 400_000
+CHUNK = 100_000           # points per task; small, so all cores together stay within a few hundred MB
+SURFACE_CHUNK = 25_000
 
 
 class Cancelled(Exception):
     pass
+
+
+def _in_parallel(work, count, size, threads, cancel=None, progress=None):
+    """Call work(slice) for every size-long part of range(count) on several threads.
+
+    NumPy and the KD-tree release Python's lock, so this uses all cores; each part writes only
+    its own rows, so the result does not depend on the number of threads.
+    """
+    pool = ThreadPoolExecutor(max_workers=threads or min(os.cpu_count() or 4, 16))
+    try:
+        parts = [slice(start, min(start + size, count)) for start in range(0, count, size)]
+        for part, _ in zip(parts, pool.map(work, parts)):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            if progress:
+                progress(part.stop / count)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def read_ply(path):
@@ -72,95 +122,193 @@ def thin(points, rgb, spacing_m):
     return points[keep], rgb[keep]
 
 
-def _planes(support, tree):
-    """Centre, normal and strength (1 flat .. 0 edge) of the plane around every support point."""
-    centres = np.empty_like(support)
-    normals = np.empty_like(support)
-    strength = np.empty(len(support))
-    for start in range(0, len(support), CHUNK):
-        chunk = support[start:start + CHUNK]
-        _, index = tree.query(chunk, k=min(SMOOTH_NEIGHBOURS, len(support)), workers=-1)
-        near = support[index]
+def _cells(points, size_m):
+    """Occupied cubes as sorted keys; returns (keys, strides, cube of each point, points per cube)."""
+    lowest = points.min(axis=0).astype(np.float64)
+    span = np.floor((points.max(axis=0) - lowest) / size_m).astype(np.int64) + 3  # one empty cube all round
+    strides = np.array([span[1] * span[2], span[2], 1], dtype=np.int64)
+    key = np.empty(len(points), dtype=np.int64)
+    for start in range(0, len(points), CHUNK):
+        cube = np.floor((points[start:start + CHUNK] - lowest) / size_m).astype(np.int64) + 1
+        key[start:start + CHUNK] = cube @ strides
+    keys, cube_of_point, count = np.unique(key, return_inverse=True, return_counts=True)
+    return keys, strides, cube_of_point.astype(np.int32), count
+
+
+def _neighbour_cubes(keys, strides, both_ways):
+    """Yield (from, to) index pairs of occupied cubes that touch; each pair once unless both_ways."""
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                offset = int(np.dot((dx, dy, dz), strides))
+                if offset == 0 or (offset < 0 and not both_ways):
+                    continue
+                at = np.minimum(np.searchsorted(keys, keys + offset), len(keys) - 1)
+                hit = np.flatnonzero(keys[at] == keys + offset)
+                yield hit, at[hit]
+
+
+def drop_noise(points, level, cancel=None):
+    """Mask of the points to keep: True unless a point is a stray or part of a tiny floating clump."""
+    rule = NOISE_LEVELS[level]
+    if len(points) == 0:
+        return np.ones(0, dtype=bool), {'stray_points': 0, 'clump_points': 0}
+    keys, strides, cube, count = _cells(points, NOISE_CELL_M)
+    around = count.astype(np.int64)
+    for source, target in _neighbour_cubes(keys, strides, both_ways=True):
+        around[source] += count[target]
+    keep = (around - 1 >= rule.neighbours)[cube]
+    summary = {'stray_points': int(len(keep) - keep.sum()), 'clump_points': 0}
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+    if rule.clump and keep.any():
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        keys, strides, cube, count = _cells(points[keep], CLUMP_CELL_M)
+        pairs = list(_neighbour_cubes(keys, strides, both_ways=False))
+        source = np.concatenate([p[0] for p in pairs])
+        target = np.concatenate([p[1] for p in pairs])
+        graph = coo_matrix((np.ones(len(source), np.int8), (source, target)), shape=(len(keys), len(keys)))
+        _, label = connected_components(graph, directed=False)
+        size = np.bincount(label, weights=count)
+        big = (size >= rule.clump)[label][cube]
+        summary['clump_points'] = int(len(big) - big.sum())
+        keep[np.flatnonzero(keep)[~big]] = False
+    return keep, summary
+
+
+def _average(points, size_m):
+    """The mean of the points in every cube of size_m."""
+    keys, _, cube, count = _cells(points, size_m)
+    origin = points.min(axis=0).astype(np.float64)
+    return np.stack([np.bincount(cube, weights=points[:, axis] - origin[axis], minlength=len(keys)) / count
+                     for axis in range(3)], axis=1) + origin
+
+
+def _bend(x, y):
+    """Terms of a second-order surface height over the patch coordinates."""
+    return np.stack([np.ones_like(x), x, y, x * x, x * y, y * y], axis=-1)
+
+
+def _surfaces(support, tree, level, threads=0, cancel=None):
+    """Local surface around every support point.
+
+    Returns centre, axes (rows: normal, u, v), strength (1 flat .. 0 edge) and, for curved
+    levels, the patch radius and the six coefficients of its height along the normal.
+    """
+    count, k = len(support), min(level.neighbours, len(support))
+    centres, axes, strength = np.empty((count, 3)), np.empty((count, 3, 3)), np.empty(count)
+    radius, bend = (np.empty(count), np.zeros((count, 6))) if level.curved else (None, None)
+    def fit(part):
+        _, index = tree.query(support[part], k=k)
+        near = support[index.reshape(-1, k)]
         centre = near.mean(axis=1)
         spread = near - centre[:, None, :]
         values, vectors = np.linalg.eigh(np.einsum('nki,nkj->nij', spread, spread))
         flatness = values[:, 0] / np.maximum(values.sum(axis=1), 1e-12)
-        centres[start:start + CHUNK] = centre
-        normals[start:start + CHUNK] = vectors[:, :, 0]
-        strength[start:start + CHUNK] = np.clip(
-            (SMOOTH_FLAT_NONE - flatness) / (SMOOTH_FLAT_NONE - SMOOTH_FLAT_FULL), 0.0, 1.0)
-    return centres, normals, strength
+        centres[part], axes[part] = centre, vectors.transpose(0, 2, 1)
+        strength[part] = np.clip((level.flat_none - flatness) / (level.flat_none - level.flat_full), 0.0, 1.0)
+        if level.curved:
+            local = np.einsum('nij,nkj->nki', axes[part], spread)        # height, u, v
+            size = np.maximum(np.sqrt((local[..., 1:] ** 2).sum(axis=2)).max(axis=1), 1e-6)
+            terms = _bend(local[..., 1] / size[:, None], local[..., 2] / size[:, None])
+            normal = np.einsum('nki,nkj->nij', terms, terms) + 1e-3 * k * np.diag([0.0, 1, 1, 1, 1, 1]) \
+                + 1e-9 * np.eye(6)
+            right = np.einsum('nki,nk->ni', terms, local[..., 0])
+            bend[part] = np.linalg.solve(normal, right[..., None])[..., 0]
+            radius[part] = size
+    _in_parallel(fit, count, SURFACE_CHUNK, threads, cancel)
+    return centres, axes, strength, radius, bend
 
 
-def smooth(points, cancel=None, progress=None):
+def smooth(points, cancel=None, progress=None, level='gentle', threads=0):
     """Move points on flat surfaces towards their local plane; returns (points, summary).
 
-    Planes are fitted on a thinned support cloud over about 10 cm, wide enough to see a wall
-    as flat through the scanner's ~8 mm noise. Each point then moves onto the blend of its
-    nearest support planes, scaled by how flat they are, by at most SMOOTH_MAX_MOVE_M.
+    Surfaces are fitted on a thinned support cloud, wide enough to see a wall as flat through the
+    scanner's ~8 mm noise. Each point then moves onto the blend of its nearest surfaces,
+    scaled by how flat they are. Higher levels repeat this on the result, so patches that looked
+    rough in the first pass can be recognised as flat in the next. max_move_m limits the total.
     """
     from scipy.spatial import cKDTree
-    xyz = points.astype(np.float64)
-    support, _ = thin(xyz, np.zeros((len(xyz), 3), np.uint8), SMOOTH_SUPPORT_M)
-    tree = cKDTree(support)
-    centres, normals, strength = _planes(support, tree)
-    if cancel is not None and cancel.is_set():
-        raise Cancelled()
-    out = xyz.copy()
+    rule = SMOOTH_LEVELS[level]
+    out = np.array(points, dtype=np.float32)
+    for number in range(rule.passes if len(points) else 0):
+        support = _average(out, rule.support_m) if rule.curved else \
+            thin(out, np.zeros((len(out), 0), np.uint8), rule.support_m)[0].astype(np.float64)
+        tree = cKDTree(support)
+        centres, axes, strength, radius, bend = _surfaces(support, tree, rule, threads, cancel)
+        k = min(SMOOTH_PLANES_PER_POINT, len(support))
+
+        def move_points(part):
+            chunk = out[part].astype(np.float64)
+            distance, index = tree.query(chunk, k=k)
+            distance, index = distance.reshape(len(chunk), k), index.reshape(len(chunk), k)
+            n = axes[index, 0]                                           # (m, k, 3)
+            # planes facing opposite ways describe the same surface: line them up with the first
+            flip = np.sign(np.einsum('mki,mi->mk', n, n[:, 0, :]))
+            n = n * np.where(flip == 0, 1, flip)[..., None]
+            offset = chunk[:, None, :] - centres[index]
+            height = np.einsum('mki,mki->mk', offset, n)
+            if rule.curved:
+                size = radius[index]
+                x = np.clip(np.einsum('mki,mki->mk', offset, axes[index, 1]) / size, -1, 1)
+                y = np.clip(np.einsum('mki,mki->mk', offset, axes[index, 2]) / size, -1, 1)
+                surface = np.einsum('mki,mki->mk', _bend(x, y), bend[index])
+                height = height - surface * np.where(flip == 0, 1, flip)
+            weight = strength[index] / (distance + rule.support_m)
+            total = weight.sum(axis=1)
+            move = (n * (height * weight)[..., None]).sum(axis=1) / np.maximum(total, 1e-12)[:, None]
+            move *= strength[index].mean(axis=1)[:, None]                # 1 on flat patches, 0 at edges
+            move[total <= 1e-12] = 0
+            measured = points[part].astype(np.float64)
+            shift = chunk - move - measured
+            length = np.linalg.norm(shift, axis=1)
+            shift *= np.minimum(1.0, rule.max_move_m / np.maximum(length, 1e-12))[:, None]
+            out[part] = measured + shift
+
+        _in_parallel(move_points, len(out), CHUNK, threads, cancel,
+                     (lambda f: progress((number + f) / rule.passes)) if progress else None)
     moved, total_move = 0, 0.0
-    k = min(SMOOTH_PLANES_PER_POINT, len(support))
-    for start in range(0, len(xyz), CHUNK):
-        if cancel is not None and cancel.is_set():
-            raise Cancelled()
-        chunk = xyz[start:start + CHUNK]
-        distance, index = tree.query(chunk, k=k, workers=-1)
-        distance, index = distance.reshape(len(chunk), k), index.reshape(len(chunk), k)
-        n = normals[index]                                           # (m, k, 3)
-        # planes facing opposite ways describe the same surface: line them up with the first
-        flip = np.sign(np.einsum('mki,mi->mk', n, n[:, 0, :]))
-        n = n * np.where(flip == 0, 1, flip)[..., None]
-        height = np.einsum('mki,mki->mk', chunk[:, None, :] - centres[index], n)
-        weight = strength[index] / (distance + SMOOTH_SUPPORT_M)
-        total = weight.sum(axis=1)
-        safe = np.maximum(total, 1e-12)
-        move_along = (n * (height * weight)[..., None]).sum(axis=1) / safe[:, None]
-        scale = strength[index].mean(axis=1)                         # 1 on flat patches, 0 at edges
-        move = move_along * scale[:, None]
-        length = np.linalg.norm(move, axis=1)
-        too_far = length > SMOOTH_MAX_MOVE_M
-        move[too_far] *= (SMOOTH_MAX_MOVE_M / length[too_far])[:, None]
-        move[total <= 1e-12] = 0
-        out[start:start + CHUNK] = chunk - move
-        length = np.minimum(length, SMOOTH_MAX_MOVE_M) * (total > 1e-12)
+    for start in range(0, len(out), CHUNK):
+        length = np.linalg.norm(out[start:start + CHUNK].astype(np.float64) - points[start:start + CHUNK], axis=1)
         moved += int((length > 1e-3).sum())
         total_move += float(length.sum())
-        if progress:
-            progress(min(1.0, (start + len(chunk)) / len(xyz)))
-    summary = {'points_moved_over_1mm': moved,
-               'mean_move_mm': round(1000 * total_move / max(1, len(xyz)), 2)}
-    return out.astype(np.float32), summary
+    return out, {'level': level, 'points_moved_over_1mm': moved,
+                 'mean_move_mm': round(1000 * total_move / max(1, len(out)), 2)}
 
 
 def refine(ply_in, ply_out, settings, progress=None, cancel=None):
-    """Thin and/or smooth ply_in into ply_out as the settings say; returns a summary."""
+    """Filter, thin and/or smooth ply_in into ply_out as the settings say; returns a summary."""
     from raven_app.eagle_cameras import write_ply
     started = time.perf_counter()
+    noise = settings.get('noise_filter') or 'off'
     spacing_m = float(settings.get('thin_spacing_cm') or 0) / 100
-    do_smooth = bool(settings.get('smooth'))
+    level = settings.get('smooth') or 'off'
     points, rgb = read_ply(ply_in)
     summary = {'points_before': int(len(points))}
-    if spacing_m > 0:
+
+    def step(message, fraction=None):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
         if progress:
-            progress(None, f'Thinning to one point per {spacing_m * 100:g} cm')
+            progress(fraction, message)
+
+    if noise != 'off':
+        step('Removing stray points')
+        keep, removed = drop_noise(points, noise, cancel)
+        points, rgb = points[keep], rgb[keep]
+        summary['noise_filter'] = {'level': noise, **removed}
+    if spacing_m > 0:
+        step(f'Thinning to one point per {spacing_m * 100:g} cm')
         points, rgb = thin(points, rgb, spacing_m)
         summary['thin_spacing_cm'] = round(spacing_m * 100, 2)
-    if cancel is not None and cancel.is_set():
-        raise Cancelled()
-    if do_smooth:
-        if progress:
-            progress(0.0, f'Smoothing {len(points):,} points')
-        points, summary['smooth'] = smooth(
-            points, cancel, (lambda f: progress(f, f'Smoothing {len(points):,} points')) if progress else None)
+    if level != 'off':
+        label = f'Smoothing {len(points):,} points'
+        step(label, 0.0)
+        points, summary['smooth'] = smooth(points, cancel, lambda f: step(label, f), level,
+                                             int(settings.get('threads') or 0))
+    if len(points) == 0:
+        raise ValueError('The noise filter removed every point; choose a lighter level')
     summary['points_after'] = int(len(points))
     write_ply(Path(ply_out), points, rgb)
     summary['seconds'] = round(time.perf_counter() - started, 1)

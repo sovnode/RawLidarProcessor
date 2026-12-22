@@ -38,8 +38,9 @@ DEFAULTS = {
     'normals': True,
     'color_source': 'eagle',
     'loop_closure': False,
+    'noise_filter': 'off',      # drop stray points: off, light, standard or strong (see refine.py)
     'thin_spacing_cm': 0.0,     # 0 = keep every point; else one point per cube this size (see refine.py)
-    'smooth': False,            # move points on flat surfaces onto their local plane (see refine.py)
+    'smooth': 'off',            # move points onto their local surface: off, gentle, standard or strong
     'time_window_s': 6.0,       # a point takes colour only from frames this close to when it was scanned
     'threads': 0,               # 0 = all cores
     'keep_work_files': True,    # SLAM output and the intermediate coloured cloud, for fast re-export
@@ -50,6 +51,9 @@ DEFAULTS = {
 }
 #: thinning choices in centimetres (0 = off); refine.py keeps its own copy
 THIN_CHOICES_CM = (0.0, 0.5, 1.0, 2.0, 3.0, 5.0)
+#: levels of the noise filter and of smoothing; refine.py holds what each one does
+NOISE_CHOICES = ('off', 'light', 'standard', 'strong')
+SMOOTH_CHOICES = ('off', 'gentle', 'standard', 'strong')
 #: choices for batch_jobs offered in the window and on the command line
 MAX_BATCH_JOBS = 4
 
@@ -76,6 +80,8 @@ def load():
         return settings
     if not isinstance(saved, dict):
         return settings
+    if isinstance(saved.get('smooth'), bool):  # an on/off tick until 2026-12-22
+        saved['smooth'] = 'gentle' if saved['smooth'] else 'off'
     for key, default in DEFAULTS.items():
         value = saved.get(key)
         if key == 'formats':
@@ -100,6 +106,9 @@ def load():
         settings['color_source'] = DEFAULTS['color_source']
     if settings['thin_spacing_cm'] not in THIN_CHOICES_CM:
         settings['thin_spacing_cm'] = DEFAULTS['thin_spacing_cm']
+    for key, choices in (('noise_filter', NOISE_CHOICES), ('smooth', SMOOTH_CHOICES)):
+        if settings[key] not in choices:
+            settings[key] = DEFAULTS[key]
     if not 0 <= settings['batch_jobs'] <= MAX_BATCH_JOBS:
         settings['batch_jobs'] = DEFAULTS['batch_jobs']
     return settings

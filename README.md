@@ -21,7 +21,7 @@ coloured, times, files written). Its working files (map, camera frames, coloured
 
 **Defaults** (saved per user and changed in the window; the command line overrides them for one
 run): E57 + RCS, metres, origin at the lower-left corner, floor levelled, walls squared, normals
-on, loop closure off, 6 s colour time window, all CPU cores, working files kept.
+on, loop closure off, no clean-up, 6 s colour time window, all CPU cores, working files kept.
 
 | Platform | Status |
 |---|---|
@@ -49,6 +49,20 @@ the output folder:
 .venv/bin/python -m rawlidarprocessor CAPTURES_FOLDER OUTPUT_FOLDER --jobs auto   # or --jobs 1, --jobs 2
 ```
 
+### Cleaning up the cloud
+
+Three options clean the coloured cloud before it is written. All are off by default, so the
+output is every point as the scanner measured it.
+
+| Option | Command line | What it does |
+|---|---|---|
+| Noise filter | `--noise-filter light`, `standard`, `strong` | Removes stray points hanging in the air. Light drops only points with next to nothing around them, as RayStudio does. Standard and strong also drop loose groups and small floating clumps; strong can remove real but sparsely scanned things, such as distant wires. |
+| Thinning | `--thin CM` (0.5, 1, 2, 3 or 5) | Keeps one measured point per cube of that size. |
+| Smoothing | `--smooth gentle`, `standard`, `strong` | Pulls points onto the surface around them. Gentle works on flat surfaces only. Standard is closest to RayStudio and also follows curved surfaces. Strong is cleaner still, but shrinks pipes under about 10 cm across and softens corners. |
+
+Leave smoothing off when the raw measurements matter, for example to check flatness or deflection.
+Standard moves points by up to 2 cm, strong by up to 3 cm.
+
 ### Compared with RayStudio
 
 RayStudio, the scanner vendor's own software, currently runs only on Windows. RawLidarProcessor
@@ -70,9 +84,9 @@ Read these numbers with care:
 - RayStudio does more work by default: loop closure, smoothing and a COLMAP export.
   RawLidarProcessor's loop closure is optional and off by default (it adds a few minutes). On
   these two scans the maps from both programs agreed to about 1.5 cm (median) without it.
-- RayStudio's exported cloud is thinned to about half as many points. RawLidarProcessor offers
-  thinning and smoothing too (Options > Thinning and Smooth flat surfaces, or `--thin CM` and
-  `--smooth`), both off by default.
+- RayStudio's exported cloud is filtered, smoothed and thinned to about half as many points.
+  RawLidarProcessor offers all three, off by default (see [Cleaning up the cloud](#cleaning-up-the-cloud)).
+  The times above are without them.
 
 Colouring from an Insta360 X6 mounted on the scanner is planned, not built (see
 [docs/INSTA360.md](docs/INSTA360.md)).

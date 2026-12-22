@@ -30,15 +30,23 @@ def main(argv=None):
     parser.add_argument('--origin', choices=settings_module.ORIGINS)
     parser.add_argument('--no-level', action='store_true'), parser.add_argument('--no-square', action='store_true')
     parser.add_argument('--loop-closure', action='store_true')
+    parser.add_argument('--noise-filter', choices=settings_module.NOISE_CHOICES, metavar='LEVEL',
+                        help='Remove stray points: ' + ', '.join(settings_module.NOISE_CHOICES) + ' (default: off)')
     parser.add_argument('--thin', type=float, metavar='CM', choices=settings_module.THIN_CHOICES_CM,
                         help='Keep one point per cube this many cm across (' +
                              ', '.join(f'{c:g}' for c in settings_module.THIN_CHOICES_CM) + '; 0 = off, the default)')
-    parser.add_argument('--smooth', action='store_true', help='Smooth flat surfaces (off by default)')
+    parser.add_argument('--smooth', metavar='LEVEL', choices=settings_module.SMOOTH_CHOICES,
+                        help='Smooth surfaces: ' + ', '.join(settings_module.SMOOTH_CHOICES) +
+                             ' (default: off; --smooth alone means gentle)')
     parser.add_argument('--threads', type=int)
     parser.add_argument('--jobs', metavar='auto|1|N',
                         help='Several captures: auto (default: decided from cores and RAM), 1 = one at a '
                              f'time, N = up to N at once (at most {settings_module.MAX_BATCH_JOBS})')
     parser.add_argument('--version', action='version', version=f'{APP_NAME} {__version__}')
+    argv = list(argv)
+    for at, word in enumerate(argv):  # --smooth without a level: gentle, as it was before there were levels
+        if word == '--smooth' and (at + 1 == len(argv) or argv[at + 1] not in settings_module.SMOOTH_CHOICES):
+            argv[at] = '--smooth=gentle'
     args = parser.parse_args(argv)
     settings = settings_module.load()  # the command line never changes the saved settings
     if args.formats:
@@ -58,8 +66,10 @@ def main(argv=None):
         settings['loop_closure'] = True
     if args.thin is not None:
         settings['thin_spacing_cm'] = args.thin
-    if args.smooth:
-        settings['smooth'] = True
+    if args.noise_filter is not None:
+        settings['noise_filter'] = args.noise_filter
+    if args.smooth is not None:
+        settings['smooth'] = args.smooth
     if args.jobs is not None:
         jobs = args.jobs.strip().lower()
         if jobs == 'auto':

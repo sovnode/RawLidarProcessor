@@ -22,6 +22,10 @@ from PyQt6.QtWidgets import (
 
 from . import APP_NAME, __version__, batch, pipeline, settings as settings_module
 
+NOISE_LABELS = {'off': 'Off: keep every point', 'light': 'Light: lone points (like RayStudio)',
+                'standard': 'Standard: also small floating clumps', 'strong': 'Strong: also thin haze'}
+SMOOTH_LABELS = {'off': 'Off: raw measurements', 'gentle': 'Gentle: flat surfaces only',
+                 'standard': 'Standard: like RayStudio', 'strong': 'Strong: cleanest, softens small parts'}
 UNIT_LABELS = {'meters': 'Metres', 'feet': 'Feet', 'inches': 'Inches', 'mm': 'Millimetres'}
 ORIGIN_LABELS = {'lower-left': 'Lower-left corner of the scan', 'walk-start': 'Where the walk started',
                  'raw': 'Raw scanner coordinates'}
@@ -340,7 +344,7 @@ class MainWindow(QMainWindow):
             if source not in AVAILABLE_COLOR_SOURCES:
                 item = self.color_combo.model().item(self.color_combo.count() - 1)
                 item.setEnabled(False)
-        # Thinning and smoothing (added on Windows 2026-12-17, see docs/MAC-PORT-LOG.md)
+        # Clean-up: noise filter, thinning, smoothing (see refine.py and docs/MAC-PORT-LOG.md)
         self.thin_combo = QComboBox()
         for cm in settings_module.THIN_CHOICES_CM:
             self.thin_combo.addItem('Off: keep every point' if not cm else f'One point per {cm:g} cm', cm)
@@ -348,30 +352,41 @@ class MainWindow(QMainWindow):
             '<b>Thinning</b> (off by default)<br>Keeps one measured point in each cube of the size chosen, '
             'the one nearest its centre, and drops the rest. Points are not moved or averaged, so '
             'colours stay as the cameras saw them.<br><br>Smaller files that open and move faster in ReCap '
-            'and AutoCAD. RayStudio thins every scan: its cloud of the test 510 capture holds 18 M '
-            'points against 49 M here. On that capture 1 cm keeps 37 M points and 2 cm keeps 23 M.'
+            'and AutoCAD. RayStudio thins every scan: on a 4.5-minute test scan its cloud holds 18 M '
+            'points against 49 M here. On that scan 1 cm keeps 37 M points and 2 cm keeps 23 M.'
             '<br><br>Adds about 30 seconds. Off keeps every point the scanner measured.')
-        self.smooth_box = QCheckBox('Smooth flat surfaces')
-        self.smooth_box.setToolTip(
-            '<b>Smoothing</b> (off by default)<br>Fits planes to the surfaces over about 10 cm and pulls '
-            'each point onto them, but only where the surface is flat, and by no more than 2 cm. Walls, '
-            'floors and ceilings come out thinner and cleaner; edges, corners, pipes and round equipment '
-            'keep their shape.<br><br>Like RayStudio\'s smooth.las. Adds about 45 seconds per 10 M points. '
-            'Leave it off when you need the raw measurements, for example to check flatness or '
-            'deflection.')
+        # Noise filter and smoothing levels (added on the Mac 2026-12-22)
+        self.noise_combo = QComboBox()
+        for level in settings_module.NOISE_CHOICES:
+            self.noise_combo.addItem(NOISE_LABELS[level], level)
+        self.noise_combo.setToolTip(
+            '<b>Noise filter</b> (off by default)<br>Removes stray points hanging in the air. Points are '
+            'only dropped, never moved.<br><br><b>Light</b>: points with next to nothing around them, as '
+            'RayStudio does.<br><b>Standard</b>: also loose groups of a few points, and small clumps '
+            'floating free.<br><b>Strong</b>: also thin haze and larger floating clumps. Can remove real '
+            'but sparsely scanned things, such as distant wires.<br><br>On a 3-minute test scan these '
+            'removed 0.4%, 0.9% and 2.5% of the points. Adds about 10 seconds.')
+        self.smooth_combo = QComboBox()
+        for level in settings_module.SMOOTH_CHOICES:
+            self.smooth_combo.addItem(SMOOTH_LABELS[level], level)
+        self.smooth_combo.setToolTip(
+            '<b>Smoothing</b> (off by default)<br>Pulls each point onto the surface around it, so walls, '
+            'floors and equipment come out thinner and cleaner. Edges and corners are left alone.<br><br>'
+            '<b>Gentle</b>: flat surfaces only, moves up to 2 cm.<br><b>Standard</b>: flat and curved '
+            'surfaces, up to 2 cm. Closest to RayStudio.<br><b>Strong</b>: cleaner than RayStudio, up to '
+            '3 cm. Shrinks pipes under about 10 cm across and softens corners.<br><br>Leave it off when you need the raw '
+            'measurements, for example to check flatness or deflection. Adds one to two '
+            'minutes, more for Strong.')
         self.level_floor_box = QCheckBox('Level the floor')
         self.square_walls_box = QCheckBox('Square the walls to the axes')
         option_form.addRow('Units:', self.units_combo)
         option_form.addRow('Origin:', self.origin_combo)
         option_form.addRow('Colour from:', self.color_combo)
-        cleanup = QHBoxLayout()
-        cleanup.addWidget(self.thin_combo)
-        cleanup.addSpacing(12)
-        cleanup.addWidget(self.smooth_box)
-        cleanup.addStretch(1)
-        thin_label = QLabel('Thinning:')
-        thin_label.setToolTip(self.thin_combo.toolTip())
-        option_form.addRow(thin_label, cleanup)
+        for text, combo in (('Noise filter:', self.noise_combo), ('Thinning:', self.thin_combo),
+                            ('Smoothing:', self.smooth_combo)):
+            label = QLabel(text)
+            label.setToolTip(combo.toolTip())
+            option_form.addRow(label, combo)
         checks = QHBoxLayout()
         checks.addWidget(self.level_floor_box)
         checks.addWidget(self.square_walls_box)
@@ -461,7 +476,10 @@ class MainWindow(QMainWindow):
             lambda: self.set_setting('color_source', self.color_combo.currentData()))
         self.thin_combo.currentIndexChanged.connect(
             lambda: self.set_setting('thin_spacing_cm', self.thin_combo.currentData()))
-        self.smooth_box.toggled.connect(lambda on: self.set_setting('smooth', bool(on)))
+        self.noise_combo.currentIndexChanged.connect(
+            lambda: self.set_setting('noise_filter', self.noise_combo.currentData()))
+        self.smooth_combo.currentIndexChanged.connect(
+            lambda: self.set_setting('smooth', self.smooth_combo.currentData()))
         self.level_floor_box.toggled.connect(lambda on: self.set_setting('level_floor', bool(on)))
         self.square_walls_box.toggled.connect(lambda on: self.set_setting('square_walls', bool(on)))
         self.settings_button.clicked.connect(self.show_settings)
@@ -548,19 +566,20 @@ class MainWindow(QMainWindow):
     def load_settings_into_widgets(self):
         """Show self.settings in every widget without triggering saves."""
         widgets = [*self.format_boxes.values(), self.units_combo, self.origin_combo, self.color_combo,
-                   self.level_floor_box, self.square_walls_box, self.thin_combo, self.smooth_box]
+                   self.level_floor_box, self.square_walls_box, self.noise_combo, self.thin_combo,
+                   self.smooth_combo]
         for widget in widgets:
             widget.blockSignals(True)
         try:
             for ext, box in self.format_boxes.items():
                 box.setChecked(bool(self.settings['formats'].get(ext)))
             for combo, key in ((self.units_combo, 'units'), (self.origin_combo, 'origin'),
-                               (self.color_combo, 'color_source'), (self.thin_combo, 'thin_spacing_cm')):
+                               (self.color_combo, 'color_source'), (self.thin_combo, 'thin_spacing_cm'),
+                               (self.noise_combo, 'noise_filter'), (self.smooth_combo, 'smooth')):
                 index = combo.findData(self.settings[key])
                 combo.setCurrentIndex(max(index, 0))
             self.level_floor_box.setChecked(self.settings['level_floor'])
             self.square_walls_box.setChecked(self.settings['square_walls'])
-            self.smooth_box.setChecked(self.settings['smooth'])
         finally:
             for widget in widgets:
                 widget.blockSignals(False)
@@ -819,7 +838,8 @@ class MainWindow(QMainWindow):
     def _set_inputs_enabled(self, enabled):
         for widget in (self.capture_edit, self.capture_button, self.add_button, self.output_edit, self.output_button,
                        self.units_combo, self.origin_combo, self.color_combo, self.level_floor_box,
-                       self.square_walls_box, self.thin_combo, self.smooth_box, self.settings_button,
+                       self.square_walls_box, self.noise_combo, self.thin_combo, self.smooth_combo,
+                       self.settings_button,
                        self.restore_action,
                        *self.format_boxes.values()):
             widget.setEnabled(enabled)
