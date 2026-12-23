@@ -30,6 +30,30 @@ def stamp(msg):
     return s.sec + s.nanosec * 1e-9
 
 
+def livox_scan(raw):
+    """(seconds, payload, points) of a ROS 1 Livox CustomMsg, read straight from its bytes.
+
+    Building one Python object per point, as the general reader does, takes longer than the
+    whole estimator. None when the bytes are not laid out as expected.
+    """
+    if len(raw) < 16:
+        return None
+    _, sec, nanosec, frame = struct.unpack_from('<4I', raw, 0)
+    pos = 16 + frame                      # after the header: timebase, point_num, lidar_id, 3 reserved bytes
+    if len(raw) < pos + 20:
+        return None
+    _, count, _, listed = struct.unpack_from('<QIB3xI', raw, pos)
+    pos += 20
+    if count != listed or len(raw) != pos + count * _LIVOX_POINT_DTYPE.itemsize:
+        return None
+    points = np.frombuffer(raw, _LIVOX_POINT_DTYPE, count, pos)
+    out = np.empty((count, 5), dtype='<f4')
+    for i, name in enumerate(('x', 'y', 'z', 'reflectivity')):
+        out[:, i] = points[name]
+    out[:, 4] = points['offset_time'].astype(np.float32) * 1e-6  # ns to ms (0..1000)
+    return sec + nanosec * 1e-9, out.tobytes(), count
+
+
 def point_array(msg):
     types = {1:'i1', 2:'u1', 3:'i2', 4:'u2', 5:'i4', 6:'u4', 7:'f4', 8:'f8'}
     endian = '>' if msg.is_bigendian else '<'
@@ -256,9 +280,10 @@ def export_bags(paths, stream, *, lidar_topic=None, imu_topic=None,
         stream.write(MAGIC)
         import gc
         for c, _, raw in reader.messages(connections=connections):
-            msg = reader.deserialize(raw, c.msgtype)
             kind = topics[c.topic]
-            t = stamp(msg)
+            scan = livox_scan(raw) if kind == 2 and 'CustomMsg' in c.msgtype and not reader.is2 else None
+            msg = None if scan else reader.deserialize(raw, c.msgtype)
+            t = scan[0] if scan else stamp(msg)
             if not math.isfinite(t) or t < last.get(kind, float('-inf')):
                 raise ValueError(f'Non-monotonic header timestamp on {c.topic}; inspect overlapping/split bags')
             last[kind] = t
@@ -267,6 +292,8 @@ def export_bags(paths, stream, *, lidar_topic=None, imu_topic=None,
                 a = msg.linear_acceleration
                 data = struct.pack('<6d', g.x, g.y, g.z, a.x, a.y, a.z)
                 n = 6
+            elif scan:
+                _, data, n = scan
             elif kind == 2:
                 data, n = cloud_payload(msg, time_field, time_unit, time_origin, raw=raw, msgtype=c.msgtype)
             else:

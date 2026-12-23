@@ -24,10 +24,11 @@ from . import APP_NAME, __version__, batch, pipeline, settings as settings_modul
 
 STEAM_LABELS = {'off': 'Off: keep every point', 'gentle': 'Gentle: most of it, safer for wires',
                 'standard': 'Standard: nearly all of it'}
+MOVING_LABELS = {'off': 'Off: keep every point', 'standard': 'On: people, doors, moved loads'}
 NOISE_LABELS = {'off': 'Off: keep every point', 'light': 'Light: lone points (like RayStudio)',
                 'standard': 'Standard: also small floating clumps', 'strong': 'Strong: also thin haze'}
-SMOOTH_LABELS = {'off': 'Off: raw measurements', 'gentle': 'Gentle: flat surfaces only',
-                 'standard': 'Standard: like RayStudio', 'strong': 'Strong: cleanest, softens small parts'}
+SMOOTH_LABELS = {'off': 'Off: raw measurements', 'gentle': 'Gentle: small areas only',
+                 'standard': 'Standard: closest to RayStudio', 'strong': 'Strong: flattest walls'}
 UNIT_LABELS = {'meters': 'Metres', 'feet': 'Feet', 'inches': 'Inches', 'mm': 'Millimetres'}
 ORIGIN_LABELS = {'lower-left': 'Lower-left corner of the scan', 'walk-start': 'Where the walk started',
                  'raw': 'Raw scanner coordinates'}
@@ -83,7 +84,7 @@ def muted():
 
 
 #: share of a capture's time each stage takes (measured), for the overall batch progress bar
-STAGE_WEIGHTS = {'slam': 0.45, 'loop_closure': 0.0, 'color': 0.35, 'export': 0.20}
+STAGE_WEIGHTS = {'slam': 0.15, 'loop_closure': 0.0, 'color': 0.35, 'export': 0.50}
 STATE_LABELS = {'queued': 'Queued', 'waiting': 'Waiting', 'running': 'Running', 'ok': 'Done', 'failed': 'Failed',
                 'cancelled': 'Cancelled', 'problem': 'Not a capture'}
 JOB_CHOICES = [(0, 'Automatic (decided from cores and RAM)'), (1, 'One at a time')] + \
@@ -170,8 +171,8 @@ class SettingsDialog(QDialog):
 
         self.normals = QCheckBox('Compute normals (better shading in ReCap)')
         self.loop_closure = QCheckBox('Loop closure')
-        loop_note = QLabel('Slow. Looks for places scanned twice and corrects the map, but the correction is '
-                           'only applied when the raw map shows drift.')
+        loop_note = QLabel('Looks for places scanned twice, and corrects the map when they do not line up. Takes a few '
+                           'seconds when the map shows no drift, and some minutes when it does.')
         loop_note.setWordWrap(True)
         loop_note.setStyleSheet(muted())
         self.keep_work_files = QCheckBox('Keep work files (makes re-exporting the same capture fast)')
@@ -227,7 +228,7 @@ class SettingsDialog(QDialog):
         text = f'On this computer ({plan.cores} cores, {plan.memory_gb or "?"} GB RAM): '
         text += (plan.reason.split(' (')[0].replace('automatic: ', '') if setting == 0 else plan.reason) + '.'
         if plan.jobs > 1:
-            text += ' Only one capture colours on the GPU at a time.'
+            text += ' Only one capture colours on the GPU at a time. A long scan that needs the memory runs alone.'
         self.jobs_note.setText(text)
 
     def load(self, settings):
@@ -353,10 +354,11 @@ class MainWindow(QMainWindow):
         self.thin_combo.setToolTip(
             '<b>Thinning</b> (off by default)<br>Keeps one measured point in each cube of the size chosen, '
             'the one nearest its centre, and drops the rest. Points are not moved or averaged, so '
-            'colours stay as the cameras saw them.<br><br>Smaller files that open and move faster in ReCap '
-            'and AutoCAD. RayStudio thins every scan: on a 4.5-minute test scan its cloud holds 18 M '
-            'points against 49 M here. On that scan 1 cm keeps 37 M points and 2 cm keeps 23 M.'
-            '<br><br>Adds about 30 seconds. Off keeps every point the scanner measured.')
+            'colours stay as the cameras saw them.<br><br>Gives smaller files that open and move faster in ReCap '
+            'and AutoCAD, but less detail close to the scanner. Of 97 million points in a 9.5-minute scan, 0.3 cm '
+            'keeps 71 million, 0.5 cm 50 million, 1 cm 24 million and 2 cm 9 million. RayStudio kept 36 million.'
+            '<br><br>Takes a few seconds and saves more than that: smoothing and writing the files get '
+            'faster. Off keeps every point the scanner measured.')
         # Steam filter, noise filter and smoothing levels (added on the Mac 2026-12-22)
         self.steam_combo = QComboBox()
         for level in settings_module.STEAM_CHOICES:
@@ -368,7 +370,19 @@ class MainWindow(QMainWindow):
             'it.<br><br>On a 9.5-minute test scan <b>Standard</b> removed 99% of a plume and <b>Gentle</b> '
             '93%, with less than 0.1% of the building. Both can also remove the far ends of overhead wires, '
             'thin distant treetops, and other dim things you only passed briefly: Standard 6% of the trees '
-            'and wires there, Gentle 2.5%.<br><br>Adds about 25 seconds on that scan.')
+            'and wires there, Gentle 2.5%.<br><br>Adds a second or two on that scan.')
+        # Moving things (added on the Mac 2026-12-22, with the cloud_refine program)
+        self.moving_combo = QComboBox()
+        for level in settings_module.MOVING_CHOICES:
+            self.moving_combo.addItem(MOVING_LABELS[level], level)
+        self.moving_combo.setToolTip(
+            '<b>Moving things</b> (off by default)<br>Removes people who walked by, and things that moved '
+            'during the scan. Points are only dropped, never moved.<br><br>A spot is cleared when laser beams '
+            'ended there at one time and went straight through at another, over an area the size of a person, or '
+            'a smaller one when very many beams went through. It works within 10 metres of the scanner.<br><br>'
+            'A door or curtain that moved during the scan goes too, where it stood for the shorter time. Someone '
+            'who stayed in one spot for the whole scan stays in the cloud.<br><br>'
+            'Adds about 5 seconds on a 3-minute scan, 10 to 20 on a 9.5-minute one.')
         self.noise_combo = QComboBox()
         for level in settings_module.NOISE_CHOICES:
             self.noise_combo.addItem(NOISE_LABELS[level], level)
@@ -377,19 +391,24 @@ class MainWindow(QMainWindow):
             'only dropped, never moved.<br><br><b>Light</b>: points with next to nothing around them, as '
             'RayStudio does.<br><b>Standard</b>: also loose groups of a few points, and small clumps '
             'floating free.<br><b>Strong</b>: also thin haze and larger floating clumps. Can remove real '
-            'but sparsely scanned things, such as distant wires.<br><br>On a 3-minute test scan these '
-            'removed 0.4%, 0.9% and 2.5% of the points. Adds about 10 seconds.')
+            'but sparsely scanned things, such as distant wires.<br><br>With standard or strong smoothing, every '
+            'level also drops loose points that hang a few centimetres beside a densely scanned surface; cables '
+            'and pipes in front of a wall stay.<br><br>On a 3-minute test scan the levels removed 0.4%, 0.9% and '
+            '2.5% of the points, and the loose points were 0.3% on three others. Adds a second or two.')
         self.smooth_combo = QComboBox()
         for level in settings_module.SMOOTH_CHOICES:
             self.smooth_combo.addItem(SMOOTH_LABELS[level], level)
         self.smooth_combo.setToolTip(
-            '<b>Smoothing</b> (off by default)<br>Pulls each point onto the surface around it, so walls, '
-            'floors and equipment come out thinner and cleaner. Edges and corners are left alone.<br><br>'
-            '<b>Gentle</b>: flat surfaces only, moves up to 2 cm.<br><b>Standard</b>: flat and curved '
-            'surfaces, up to 2 cm. Closest to RayStudio.<br><b>Strong</b>: cleaner than RayStudio, up to '
-            '3 cm. Shrinks pipes under about 10 cm across and softens corners.<br><br>Leave it off when you need the raw '
-            'measurements, for example to check flatness or deflection. Adds one to two '
-            'minutes, more for Strong.')
+            '<b>Smoothing</b> (off by default)<br>Moves each point onto the surface around it, so walls, floors, '
+            'pipes and equipment come out thinner and cleaner. Edges, corners and both faces of thin panels are '
+            'kept.<br><br><b>Gentle</b>: averages over up to 9 cm, moves points up to 2 cm.<br><b>Standard</b>: '
+            'over up to 28 cm where the surface allows it, moves up to 2.5 cm. Closest to RayStudio, with '
+            'thinner surfaces.<br><b>Strong</b>: wide areas everywhere, moves up to 3 cm. Flattest walls, but '
+            'can soften steps of 2 cm or less.<br><br>In tests with known shapes, standard left 1 mm of error on '
+            'walls, 2 to 3 mm at edges and on pipes 6 cm across, and 4 mm on 3 cm pipes, from 6 mm of scanner noise.'
+            '<br><br>Leave it off when you need the raw measurements, for example to check flatness or '
+            'deflection. It is the slowest of these steps: with every point kept it adds 1 to 2 minutes on a '
+            '3-minute scan and 4 to 6 minutes on a 9.5-minute one. Thinning makes it faster.')
         self.level_floor_box = QCheckBox('Level the floor')
         self.square_walls_box = QCheckBox('Square the walls to the axes')
         # two per row, so the window still fits a 14-inch laptop screen
@@ -397,8 +416,8 @@ class MainWindow(QMainWindow):
         for at, (text, combo) in enumerate((
                 ('Units:', self.units_combo), ('Origin:', self.origin_combo),
                 ('Colour from:', self.color_combo), ('Steam filter:', self.steam_combo),
-                ('Noise filter:', self.noise_combo), ('Thinning:', self.thin_combo),
-                ('Smoothing:', self.smooth_combo))):
+                ('Moving things:', self.moving_combo), ('Noise filter:', self.noise_combo),
+                ('Thinning:', self.thin_combo), ('Smoothing:', self.smooth_combo))):
             label = QLabel(text)
             label.setToolTip(combo.toolTip())
             pairs.addWidget(label, at // 2, at % 2 * 2)
@@ -497,6 +516,8 @@ class MainWindow(QMainWindow):
             lambda: self.set_setting('thin_spacing_cm', self.thin_combo.currentData()))
         self.steam_combo.currentIndexChanged.connect(
             lambda: self.set_setting('steam_filter', self.steam_combo.currentData()))
+        self.moving_combo.currentIndexChanged.connect(
+            lambda: self.set_setting('moving_filter', self.moving_combo.currentData()))
         self.noise_combo.currentIndexChanged.connect(
             lambda: self.set_setting('noise_filter', self.noise_combo.currentData()))
         self.smooth_combo.currentIndexChanged.connect(
@@ -587,8 +608,8 @@ class MainWindow(QMainWindow):
     def load_settings_into_widgets(self):
         """Show self.settings in every widget without triggering saves."""
         widgets = [*self.format_boxes.values(), self.units_combo, self.origin_combo, self.color_combo,
-                   self.level_floor_box, self.square_walls_box, self.steam_combo, self.noise_combo,
-                   self.thin_combo, self.smooth_combo]
+                   self.level_floor_box, self.square_walls_box, self.steam_combo, self.moving_combo,
+                   self.noise_combo, self.thin_combo, self.smooth_combo]
         for widget in widgets:
             widget.blockSignals(True)
         try:
@@ -596,8 +617,8 @@ class MainWindow(QMainWindow):
                 box.setChecked(bool(self.settings['formats'].get(ext)))
             for combo, key in ((self.units_combo, 'units'), (self.origin_combo, 'origin'),
                                (self.color_combo, 'color_source'), (self.thin_combo, 'thin_spacing_cm'),
-                               (self.steam_combo, 'steam_filter'), (self.noise_combo, 'noise_filter'),
-                               (self.smooth_combo, 'smooth')):
+                               (self.steam_combo, 'steam_filter'), (self.moving_combo, 'moving_filter'),
+                               (self.noise_combo, 'noise_filter'), (self.smooth_combo, 'smooth')):
                 index = combo.findData(self.settings[key])
                 combo.setCurrentIndex(max(index, 0))
             self.level_floor_box.setChecked(self.settings['level_floor'])
@@ -860,9 +881,8 @@ class MainWindow(QMainWindow):
     def _set_inputs_enabled(self, enabled):
         for widget in (self.capture_edit, self.capture_button, self.add_button, self.output_edit, self.output_button,
                        self.units_combo, self.origin_combo, self.color_combo, self.level_floor_box,
-                       self.square_walls_box, self.steam_combo, self.noise_combo, self.thin_combo,
-                       self.smooth_combo,
-                       self.settings_button,
+                       self.square_walls_box, self.steam_combo, self.moving_combo, self.noise_combo,
+                       self.thin_combo, self.smooth_combo, self.settings_button,
                        self.restore_action,
                        *self.format_boxes.values()):
             widget.setEnabled(enabled)

@@ -85,6 +85,7 @@ pcd_save:
   colmap_output_en: true
   filter_size_pcd: 0.05
   interval: -1
+  max_range: 70 # Metres. The estimator itself uses points up to 32 m only
 
 image_save:
   img_save_en: false

@@ -4,7 +4,9 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -193,11 +195,16 @@ def voxel_downsample(points: np.ndarray, voxel_m: float, maximum: int) -> np.nda
     if not len(points):
         return points.reshape(0, 3)
     keys = np.floor(points / voxel_m).astype(np.int64)
-    _, inverse = np.unique(keys, axis=0, return_inverse=True)
-    sums = np.zeros((int(inverse.max()) + 1, 3), dtype=np.float64)
+    low = keys.min(axis=0)
+    size = [int(n) for n in keys.max(axis=0) - low + 1]
+    if size[0] * size[1] * size[2] < 2**62:
+        # One number per voxel, in the same order as the rows: sorting numbers is over ten times faster.
+        keys = ((keys[:, 0] - low[0]) * size[1] + keys[:, 1] - low[1]) * size[2] + keys[:, 2] - low[2]
+        _, inverse = np.unique(keys, return_inverse=True)
+    else:
+        _, inverse = np.unique(keys, axis=0, return_inverse=True)
     counts = np.bincount(inverse)
-    np.add.at(sums, inverse, points)
-    reduced = sums / counts[:, None]
+    reduced = np.column_stack([np.bincount(inverse, points[:, k]) for k in range(3)]) / counts[:, None]
     if len(reduced) > maximum:
         # Deterministic random cap avoids bias from lexicographic voxel ordering.
         selected = np.sort(np.random.default_rng(0).choice(len(reduced), maximum, replace=False))
@@ -274,10 +281,8 @@ def build_nodes(pcd: PCD, scans: list[Scan], traj: Trajectory, window_seconds: f
     if current:
         groups.append(current)
 
-    nodes: list[Node] = []
-    for scan_ids in groups:
-        first, last = scans[scan_ids[0]], scans[scan_ids[-1]]
-        center_time = (first.timestamp + last.timestamp) * 0.5
+    def cut(scan_ids):
+        center_time = (scans[scan_ids[0]].timestamp + scans[scan_ids[-1]].timestamp) * 0.5
         center_rotation, center_position = pose_at(traj, center_time)
         chunks = []
         for scan_id in scan_ids:
@@ -293,9 +298,16 @@ def build_nodes(pcd: PCD, scans: list[Scan], traj: Trajectory, window_seconds: f
                 # the local frame of its midpoint trajectory pose.
                 local = center_rotation.inv().apply(points - center_position)
                 chunks.append(local)
-        if not chunks:
+        downsampled = voxel_downsample(np.concatenate(chunks), voxel_m, maximum) if chunks else None
+        return center_time, center_rotation, center_position, downsampled
+
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        pieces = list(pool.map(cut, groups))
+    nodes: list[Node] = []
+    for scan_ids, (center_time, center_rotation, center_position, downsampled) in zip(groups, pieces):
+        first, last = scans[scan_ids[0]], scans[scan_ids[-1]]
+        if downsampled is None:
             raise ValueError(f"Submap {len(nodes)} has no finite points")
-        downsampled = voxel_downsample(np.concatenate(chunks), voxel_m, maximum)
         if len(downsampled) < 200:
             if nodes and len(breaks):
                 continue  # a sliver between two close jumps; its scans follow the nearest submap

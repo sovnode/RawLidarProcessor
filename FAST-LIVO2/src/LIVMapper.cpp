@@ -11,6 +11,7 @@ which is included as part of this source code package.
 */
 
 #include "LIVMapper.h"
+#include "parallel_loop.h"
 
 LIVMapper::LIVMapper(ros::NodeHandle &nh)
     : extT(0, 0, 0),
@@ -97,6 +98,7 @@ void LIVMapper::readParameters(ros::NodeHandle &nh)
   nh.param<int>("pcd_save/interval", pcd_save_interval, -1);
   nh.param<bool>("pcd_save/pcd_save_en", pcd_save_en, false);
   nh.param<int>("pcd_save/type", pcd_save_type, 0);
+  nh.param<double>("pcd_save/max_range", pcd_save_range, 32.0);
   nh.param<bool>("image_save/img_save_en", img_save_en, false);
   nh.param<int>("image_save/interval", img_save_interval, 1);
 
@@ -351,12 +353,21 @@ void LIVMapper::handleLIO()
   // Filter out any non-finite or extreme coordinate outliers before PCL VoxelGrid
   PointCloudXYZI::Ptr clean_feats(new PointCloudXYZI);
   clean_feats->reserve(feats_undistort->size());
+  // The estimator uses points up to 32 m. The saved map can reach further (pcd_save/max_range).
+  PointCloudXYZI::Ptr map_feats(clean_feats);
+  const float map_r2 = static_cast<float>(pcd_save_range * pcd_save_range);
+  if (map_r2 > 1024.0f)
+  {
+    map_feats.reset(new PointCloudXYZI);
+    map_feats->reserve(feats_undistort->size());
+  }
   for (const auto& pt : feats_undistort->points) {
     if (std::isfinite(pt.x) && std::isfinite(pt.y) && std::isfinite(pt.z)) {
       float r2 = pt.x * pt.x + pt.y * pt.y + pt.z * pt.z;
       if (r2 >= 0.04f && r2 <= 1024.0f && std::fabs(pt.z) <= 25.0f) { // 0.2m to 32m sensor range, |z| <= 25m
         clean_feats->push_back(pt);
       }
+      if (map_feats != clean_feats && r2 >= 0.04f && r2 <= map_r2) { map_feats->push_back(pt); }
     }
   }
   if (clean_feats->empty()) {
@@ -438,7 +449,8 @@ void LIVMapper::handleLIO()
 
   PointCloudXYZI::Ptr world_lidar(new PointCloudXYZI());
   transformLidar(_state.rot_end, _state.pos_end, feats_down_body, world_lidar);
-  for (size_t i = 0; i < world_lidar->points.size(); i++) 
+  const int world_size = static_cast<int>(world_lidar->points.size());
+  parallel_loop(world_size, 128, [&](int i)
   {
     voxelmap_manager->pv_list_[i].point_w << world_lidar->points[i].x, world_lidar->points[i].y, world_lidar->points[i].z;
     M3D point_crossmat = voxelmap_manager->cross_mat_list_[i];
@@ -446,7 +458,7 @@ void LIVMapper::handleLIO()
     var = (_state.rot_end * extR) * var * (_state.rot_end * extR).transpose() +
           (-point_crossmat) * _state.cov.block<3, 3>(0, 0) * (-point_crossmat).transpose() + _state.cov.block<3, 3>(3, 3);
     voxelmap_manager->pv_list_[i].var = var;
-  }
+  });
   voxelmap_manager->UpdateVoxelMap(voxelmap_manager->pv_list_);
   std::cout << "[ LIO ] Update Voxel Map" << std::endl;
   _pv_list = voxelmap_manager->pv_list_;
@@ -458,14 +470,14 @@ void LIVMapper::handleLIO()
     voxelmap_manager->mapSliding();
   }
   
-  PointCloudXYZI::Ptr laserCloudFullRes(dense_map_en ? clean_feats : feats_down_body);
+  PointCloudXYZI::Ptr laserCloudFullRes(dense_map_en ? map_feats : feats_down_body);
   int size = laserCloudFullRes->points.size();
   PointCloudXYZI::Ptr laserCloudWorld(new PointCloudXYZI(size, 1));
 
-  for (int i = 0; i < size; i++) 
+  parallel_loop(size, 512, [&](int i)
   {
     RGBpointBodyToWorld(&laserCloudFullRes->points[i], &laserCloudWorld->points[i]);
-  }
+  });
   *pcl_w_wait_pub = *laserCloudWorld;
 
   publish_frame_world(pubLaserCloudFullRes, vio_manager);
@@ -675,9 +687,10 @@ void LIVMapper::imu_prop_callback(const ros::TimerEvent &e)
 
 void LIVMapper::transformLidar(const Eigen::Matrix3d rot, const Eigen::Vector3d t, const PointCloudXYZI::Ptr &input_cloud, PointCloudXYZI::Ptr &trans_cloud)
 {
+  const int size = static_cast<int>(input_cloud->size());
   PointCloudXYZI().swap(*trans_cloud);
-  trans_cloud->reserve(input_cloud->size());
-  for (size_t i = 0; i < input_cloud->size(); i++)
+  trans_cloud->resize(size);
+  parallel_loop(size, 512, [&](int i)
   {
     pcl::PointXYZINormal p_c = input_cloud->points[i];
     Eigen::Vector3d p(p_c.x, p_c.y, p_c.z);
@@ -687,8 +700,8 @@ void LIVMapper::transformLidar(const Eigen::Matrix3d rot, const Eigen::Vector3d 
     pi.y = p(1);
     pi.z = p(2);
     pi.intensity = p_c.intensity;
-    trans_cloud->points.push_back(pi);
-  }
+    trans_cloud->points[i] = pi;
+  });
 }
 
 void LIVMapper::pointBodyToWorld(const PointType &pi, PointType &po)

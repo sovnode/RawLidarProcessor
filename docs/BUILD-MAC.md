@@ -1,7 +1,7 @@
 # Building RawLidarProcessor on a Mac (Apple Silicon)
 
-This is the build as it works today on an Apple M1 Pro. A 3-minute Eagle Max scan went from
-capture folder to coloured E57 and RCS in about 140 s. Intel Macs are not supported:
+This is the build as it works today on an 8-core Apple Silicon Mac. A 3-minute Eagle Max scan went
+from capture folder to coloured E57 and RCS in about 90 s. Intel Macs are not supported:
 `tools/build_mac.sh` builds for `arm64` only.
 
 ## What gets built
@@ -10,11 +10,12 @@ capture folder to coloured E57 and RCS in about 140 s. Intel Macs are not suppor
 |---|---|---|
 | Python environment (Python 3.12) | `uv` | `.venv/` |
 | `fastlivo2`: FAST-LIVO2 SLAM engine (GPL-2.0, separate program) | `tools/build_mac.sh` | `build/native/fastlivo2` |
+| `cloud_refine`: clean-up of the coloured cloud (C++, no libraries) | `tools/build_mac.sh` | `build/native/cloud_refine` |
 | `metal_colorizer`: Metal port of upstream's Vulkan colorizer | `tools/build_mac.sh` (`swiftc`) | `build/native/metal_colorizer` |
 | `rcs_export`: Ray2RCS engine, writes E57, RCS, LAS, PLY, PCD, PTS and XYZ | `tools/build_rcs_export.py` (.NET) | `build/native/rcs_export` |
 
-`rawlidarprocessor/pipeline.py` `tool()` finds `fastlivo2` and `rcs_export` in `bin/` or
-`build/native/`. `raven_app/vulkan_engine.py` `get_vulkan_bin()` picks `metal_colorizer` on macOS.
+`rawlidarprocessor/pipeline.py` `tool()` finds `fastlivo2`, `cloud_refine` and `rcs_export` in
+`bin/` or `build/native/`. `raven_app/vulkan_engine.py` `get_vulkan_bin()` picks `metal_colorizer` on macOS.
 
 ## 1. Prerequisites
 
@@ -56,14 +57,15 @@ What it does (`set -euo pipefail`, so it stops at the first error; re-running sk
    PCL (no VTK, no Qt) into `build/mac-deps/`, each only if it is not there yet. The first run
    takes a while, mostly for OpenCV and PCL.
 3. Configures `native/` with Ninja (`-DRAVEN_BUILD_VULKAN=OFF`, MOLA off unless
-   `RAVEN_BUILD_MOLA=ON`) and builds `build/native/fastlivo2`.
+   `RAVEN_BUILD_MOLA=ON`) and builds `build/native/fastlivo2` and `build/native/cloud_refine`.
 4. Compiles `native/metal_colorizer/main.swift` to `build/native/metal_colorizer`.
 5. Prints a check. The expected end of the output is:
 
    ```
-   Metal device: Apple M1 Pro
+   Metal device: (the name of the Mac's graphics chip)
    -rwxr-xr-x  ...  build/native/fastlivo2
    fastlivo2 native 0.4.0
+   cloud_refine 1.0
    ```
 
 ## 4. rcs_export

@@ -6,9 +6,8 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXE = ROOT / 'build/native/Release/fastlivo2.exe'
-if not EXE.is_file():
-    EXE = ROOT / 'bin/fastlivo2.exe'
+EXE = next(path for path in (ROOT / 'build/native/Release/fastlivo2.exe', ROOT / 'bin/fastlivo2.exe',
+                             ROOT / 'build/native/fastlivo2') if path.is_file())
 
 
 with tempfile.TemporaryDirectory(prefix='raven-native-') as tmp:
@@ -22,5 +21,5 @@ with tempfile.TemporaryDirectory(prefix='raven-native-') as tmp:
                  '--camera',str(ROOT/'FAST-LIVO2/config/camera_raven.yaml'),'--output',str(tmp/f'out-{i}'),'--lio']
         result=subprocess.run(command,capture_output=True,text=True,timeout=20)
         assert result.returncode==2,(i,result.returncode,result.stdout,result.stderr)
-        assert not (tmp/f'out-{i}/pcd/all_raw_points.pcd').exists()
+        assert not list((tmp/f'out-{i}').rglob('all_raw_points*')), 'a failed run left part of a map'
     print(f'Native malformed-input checks passed: {len(cases)}')

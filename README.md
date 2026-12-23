@@ -9,8 +9,11 @@ It runs in three steps:
 1. **SLAM:** the native FAST-LIVO2 engine (`fastlivo2`, a separate GPL-2.0 program) builds the map
    from the LiDAR and IMU. Loop closure is optional.
 2. **Colour:** each point takes its colour from the scanner's four built-in fisheye cameras, only
-   from frames taken near the time the point was scanned. This runs on the GPU: Metal
-   (`metal_colorizer`) on a Mac, Vulkan (`vulkan_colorizer`) on Windows.
+   from frames taken near the time the point was scanned. The delay of each camera's clock and the
+   brightness of each photo are measured from the photos first, and so are the parts of a photo
+   where someone stands in the way, usually the person carrying the scanner: those are not used
+   where another photo saw the same spot. This runs on the GPU: Metal (`metal_colorizer`) on a Mac,
+   Vulkan (`vulkan_colorizer`) on Windows.
 3. **Export:** `rcs_export`, a headless build of the Ray2RCS engine (MIT), writes the chosen
    formats.
 
@@ -25,8 +28,8 @@ on, loop closure off, no clean-up, 6 s colour time window, all CPU cores, workin
 
 | Platform | Status |
 |---|---|
-| macOS, Apple Silicon | Working. A 3-minute scan was processed in about 140 s on an Apple M1 Pro. |
-| Windows 10/11 x64 | Working. Built from source on Windows 11 (Visual Studio 2026, no Vulkan SDK needed). The 4.5-minute, 49-million-point scan was processed in about 10 min on an 8-core laptop with a 4 GB NVIDIA GPU, against 39 min in RayStudio on the same PC. |
+| macOS, Apple Silicon | Working. A 3-minute scan was processed in about 90 s on an 8-core Mac with 16 GB of RAM. |
+| Windows 10/11 x64 | Working. Built from source on Windows 11 (Visual Studio 2026, no Vulkan SDK needed). The 4.5-minute, 49-million-point scan was processed in about 10 min on an 8-core laptop with a 4 GB NVIDIA GPU, against 39 min in RayStudio on the same PC. That was the version before 22 December 2026; the current one has not been timed on Windows yet. |
 
 ### Several captures at once
 
@@ -39,8 +42,9 @@ A capture that fails does not stop the others.
 
 **More settings… → Several captures** chooses *Automatic* (the default: two at once on a computer
 with at least 8 cores and 16 GB of RAM, otherwise one at a time), *One at a time*, or *Up to N at
-once*. Only one capture uses the GPU for colouring at a time. On an Apple M1 Pro (8 cores, 16 GB)
-the two test scans took 5 minutes together instead of 7.6 minutes one after the other.
+once*. Only one capture uses the GPU for colouring at a time, and a long scan that does not fit in
+the memory beside another one waits until it has room. On an 8-core Mac with 16 GB of RAM, a 3-minute
+and a 4.5-minute scan took 3.9 minutes together instead of 4.9 minutes one after the other.
 
 On the command line, give several capture folders, or a folder holding capture folders, before
 the output folder:
@@ -51,43 +55,60 @@ the output folder:
 
 ### Cleaning up the cloud
 
-Four options clean the coloured cloud before it is written. All are off by default, so the
+Five options clean the coloured cloud before it is written. All are off by default, so the
 output is every point as the scanner measured it.
 
 | Option | Command line | What it does |
 |---|---|---|
 | Steam filter | `--steam-filter gentle`, `standard` | Removes steam plumes, and may help with smoke and dust: points whose surroundings return almost no laser light and were hit during a few seconds only. On one test plume gentle removed 93% and standard 99%. It can also remove the far ends of overhead wires, thin distant treetops, and other dim things passed only briefly. |
-| Noise filter | `--noise-filter light`, `standard`, `strong` | Removes stray points hanging in the air. Light drops only points with next to nothing around them, as RayStudio does. Standard and strong also drop loose groups and small floating clumps; strong can remove real but sparsely scanned things, such as distant wires. |
-| Thinning | `--thin CM` (0.5, 1, 2, 3 or 5) | Keeps one measured point per cube of that size. |
-| Smoothing | `--smooth gentle`, `standard`, `strong` | Pulls points onto the surface around them. Gentle works on flat surfaces only. Standard is closest to RayStudio and also follows curved surfaces. Strong is cleaner still, but shrinks pipes under about 10 cm across and softens corners. |
+| Moving things | `--moving-filter standard` | Removes people who walked by, and things that moved during the scan: laser beams ended there at one time and went straight through at another. Works within 10 m of the scanner. Someone who stayed in one spot for the whole scan stays in the cloud. |
+| Noise filter | `--noise-filter light`, `standard`, `strong` | Removes stray points hanging in the air. Light drops only points with next to nothing around them, as RayStudio does. With standard or strong smoothing, every level also drops loose points a few centimetres beside a densely scanned surface. Standard and strong also drop loose groups and small floating clumps; strong can remove real but sparsely scanned things, such as distant wires. |
+| Thinning | `--thin CM` (0.3, 0.5, 1, 2, 3 or 5) | Keeps one measured point per cube of that size. |
+| Smoothing | `--smooth gentle`, `standard`, `strong` | Moves each point onto the surface around it, and keeps edges, corners and both faces of thin panels. Gentle averages over up to 9 cm, standard over up to 28 cm where the surface allows it, strong over wide areas everywhere: it gives the flattest walls, but can soften steps of 2 cm or less. |
 
 Leave smoothing off when the raw measurements matter, for example to check flatness or deflection.
-Standard moves points by up to 2 cm, strong by up to 3 cm.
+Gentle moves points by up to 2 cm, standard by up to 2.5 cm, strong by up to 3 cm.
 
 ### Compared with RayStudio
 
 RayStudio, the scanner vendor's own software, currently runs only on Windows. RawLidarProcessor
 runs on macOS and Windows (see the status table above).
 
-On the two test scans, RawLidarProcessor went from the raw capture folder to coloured E57 + RCS
-about 8 times faster than RayStudio took to produce its coloured cloud:
+Three test scans went through both programs with comparable steps: map, loop closure, colour,
+filtering, smoothing and normals. RawLidarProcessor ran with `--loop-closure --steam-filter standard
+--moving-filter standard --noise-filter light --smooth standard`, kept every point, and also wrote
+the E57 and RCS files:
 
-| Scan | RayStudio (Windows PC) | RawLidarProcessor (Apple M1 Pro) |
-|---|---|---|
-| 3 minutes, 23 million points | about 19 min | 2 min 20 s |
-| 4.5 minutes, 49 million points | about 38 min | 5 min 4 s |
+| Time from capture folder to finished files | 1.6-minute scan | 3.3-minute scan | 9.5-minute scan |
+|---|---|---|---|
+| RayStudio (8-core Windows laptop, 64 GB of RAM) | 19 min | 34 min | 89 min |
+| RawLidarProcessor (8-core Mac, 16 GB of RAM) | 1.3 min | 2.5 min | 7.7 min |
+| | 14 times faster | 14 times faster | 11 times faster |
+
+| Finished cloud, RayStudio / RawLidarProcessor | 1.6-minute scan | 3.3-minute scan | 9.5-minute scan |
+|---|---|---|---|
+| Points, millions | 6.3 / 17.1 | 12.8 / 35.6 | 35.8 / 96.4 |
+| Points within 5 cm of a spot, up to 2 m from the walking path | 412 / 493 | 312 / 575 | 318 / 714 |
+| The same, 2 to 4 m from it | 62 / 230 | 42 / 163 | 80 / 440 |
+| Scatter of the points across a surface there | 4.6 / 1.6 mm | 4.4 / 2.8 mm | 4.6 / 2.6 mm |
+| Stray points | 3.6% / 0.5% | 1.0% / 0.3% | 0.4% / 0.2% |
+| Agreement of fine colour detail with the sharpest photos (1 = the same) | 0.49 / 0.61 | 0.58 / 0.74 | 0.44 / 0.70 |
+
+In RawLidarProcessor's clouds 99.96 to 99.98% of the points have a colour. The two programs place
+surfaces within about 1 cm of each other in a typical 5 m square. In one outdoor stretch of the
+longest scan they are about 30 cm apart.
 
 Read these numbers with care:
 
-- The two programs ran on different computers, so this is not a like-for-like benchmark.
-- The RayStudio times are taken from the timestamps of the files it wrote (first to last
-  output), not from a stopwatch. They do not include the separate conversion to RCS.
-- RayStudio does more work by default: loop closure, smoothing and a COLMAP export.
-  RawLidarProcessor's loop closure is optional and off by default (it adds a few minutes). On
-  these two scans the maps from both programs agreed to about 1.5 cm (median) without it.
-- RayStudio's exported cloud is filtered, smoothed and thinned to about half as many points.
-  RawLidarProcessor offers all three, off by default (see [Cleaning up the cloud](#cleaning-up-the-cloud)).
-  The times above are without them.
+- The two programs ran on different computers, so the times compare complete setups. RayStudio
+  processed each scan once. RawLidarProcessor was timed while other programs used between one and
+  two of the eight cores; while they used three to four, the same scans took 2.2, 3.4 and 10.6 minutes.
+- The measurements were made for this project, not by an independent party, on three scans from one
+  scanner.
+- RayStudio ran with its thinning setting "Performance"; another setting may keep more points. It also
+  wrote a COLMAP export.
+- The loop closure and clean-up options used here are off by default. Without them a run is shorter,
+  and the points stay exactly as measured.
 
 Colouring from an Insta360 X6 mounted on the scanner is planned, not built (see
 [docs/INSTA360.md](docs/INSTA360.md)).

@@ -10,6 +10,7 @@ This file is subject to the terms and conditions outlined in the 'LICENSE' file,
 which is included as part of this source code package.
 */
 
+#include "parallel_loop.h"
 #include "voxel_map.h"
 
 void calcBodyCov(Eigen::Vector3d &pb, const float range_inc, const float degree_inc, Eigen::Matrix3d &cov)
@@ -124,8 +125,7 @@ void VoxelOctoTree::init_plane(const std::vector<pointWithVar> &points, VoxelPla
     plane->is_update_ = true;
     if (!plane->is_init_)
     {
-      plane->id_ = voxel_plane_id;
-      voxel_plane_id++;
+      plane->id_ = voxel_plane_id++;
       plane->is_init_ = true;
     }
   }
@@ -339,27 +339,27 @@ VoxelOctoTree *VoxelOctoTree::Insert(const pointWithVar &pv)
 
 void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
 {
-  cross_mat_list_.clear();
-  cross_mat_list_.reserve(feats_down_size_);
-  body_cov_list_.clear();
-  body_cov_list_.reserve(feats_down_size_);
+  const int feats_size = static_cast<int>(feats_down_body_->size());
+  cross_mat_list_.resize(feats_size);
+  body_cov_list_.resize(feats_size);
 
   // build_residual_time = 0.0;
   // ekf_time = 0.0;
   // double t0 = omp_get_wtime();
 
-  for (size_t i = 0; i < feats_down_body_->size(); i++)
+  // The loops below handle every point on its own and store by index: the result does not depend on the threads.
+  parallel_loop(feats_size, 128, [&](int i)
   {
     V3D point_this(feats_down_body_->points[i].x, feats_down_body_->points[i].y, feats_down_body_->points[i].z);
     if (point_this[2] == 0) { point_this[2] = 0.001; }
     M3D var;
     calcBodyCov(point_this, config_setting_.dept_err_, config_setting_.beam_err_, var);
-    body_cov_list_.push_back(var);
+    body_cov_list_[i] = var;
     point_this = extR_ * point_this + extT_;
     M3D point_crossmat;
     point_crossmat << SKEW_SYM_MATRX(point_this);
-    cross_mat_list_.push_back(point_crossmat);
-  }
+    cross_mat_list_[i] = point_crossmat;
+  });
 
   vector<pointWithVar>().swap(pv_list_);
   pv_list_.resize(feats_down_size_);
@@ -378,7 +378,7 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
     TransformLidar(state_.rot_end, state_.pos_end, feats_down_body_, world_lidar);
     M3D rot_var = state_.cov.block<3, 3>(0, 0);
     M3D t_var = state_.cov.block<3, 3>(3, 3);
-    for (size_t i = 0; i < feats_down_body_->size(); i++)
+    parallel_loop(feats_size, 128, [&](int i)
     {
       pointWithVar &pv = pv_list_[i];
       pv.point_b << feats_down_body_->points[i].x, feats_down_body_->points[i].y, feats_down_body_->points[i].z;
@@ -389,7 +389,7 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
       cov = state_.rot_end * cov * state_.rot_end.transpose() + (-point_crossmat) * rot_var * (-point_crossmat.transpose()) + t_var;
       pv.var = cov;
       pv.body_var = body_cov_list_[i];
-    }
+    });
     ptpl_list_.clear();
 
     // double t1 = omp_get_wtime();
@@ -430,7 +430,7 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
     VectorXd R_inv(effct_feat_num_);
     VectorXd meas_vec(effct_feat_num_);
     meas_vec.setZero();
-    for (int i = 0; i < effct_feat_num_; i++)
+    parallel_loop(effct_feat_num_, 128, [&](int i)
     {
       auto &ptpl = ptpl_list_[i];
       V3D point_this(ptpl.point_b_);
@@ -474,7 +474,7 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
       Hsub_T_R_inv.col(i) << A[0] * R_inv(i), A[1] * R_inv(i), A[2] * R_inv(i), ptpl_list_[i].normal_[0] * R_inv(i),
           ptpl_list_[i].normal_[1] * R_inv(i), ptpl_list_[i].normal_[2] * R_inv(i);
       meas_vec(i) = -ptpl_list_[i].dis_to_plane_;
-    }
+    });
     EKF_stop_flg = false;
     flg_EKF_converged = false;
     /*** Iterative Kalman Filter Update ***/
@@ -551,9 +551,10 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
 void VoxelMapManager::TransformLidar(const Eigen::Matrix3d rot, const Eigen::Vector3d t, const PointCloudXYZI::Ptr &input_cloud,
                                      pcl::PointCloud<pcl::PointXYZI>::Ptr &trans_cloud)
 {
+  const int size = static_cast<int>(input_cloud->size());
   pcl::PointCloud<pcl::PointXYZI>().swap(*trans_cloud);
-  trans_cloud->reserve(input_cloud->size());
-  for (size_t i = 0; i < input_cloud->size(); i++)
+  trans_cloud->resize(size);
+  parallel_loop(size, 512, [&](int i)
   {
     pcl::PointXYZINormal p_c = input_cloud->points[i];
     Eigen::Vector3d p(p_c.x, p_c.y, p_c.z);
@@ -563,8 +564,8 @@ void VoxelMapManager::TransformLidar(const Eigen::Matrix3d rot, const Eigen::Vec
     pi.y = p(1);
     pi.z = p(2);
     pi.intensity = p_c.intensity;
-    trans_cloud->points.push_back(pi);
-  }
+    trans_cloud->points[i] = pi;
+  });
 }
 
 void VoxelMapManager::BuildVoxelMap()
@@ -651,10 +652,12 @@ void VoxelMapManager::UpdateVoxelMap(const std::vector<pointWithVar> &input_poin
   int max_layer = config_setting_.max_layer_;
   int max_points_num = config_setting_.max_points_num_;
   std::vector<int> layer_init_num = config_setting_.layer_init_num_;
-  uint plsize = input_points.size();
-  for (uint i = 0; i < plsize; i++)
+  const int plsize = static_cast<int>(input_points.size());
+  // Find or make the voxel of every point first: only this part changes the table of voxels.
+  std::vector<VoxelOctoTree *> voxel_of(plsize, nullptr);
+  for (int i = 0; i < plsize; i++)
   {
-    const pointWithVar p_v = input_points[i];
+    const pointWithVar &p_v = input_points[i];
     if ((p_v.point_w - state_.pos_end).norm() > 70.0) continue;
     float loc_xyz[3];
     for (int j = 0; j < 3; j++)
@@ -663,20 +666,29 @@ void VoxelMapManager::UpdateVoxelMap(const std::vector<pointWithVar> &input_poin
       if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
     }
     VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
-    auto iter = voxel_map_.find(position);
-    if (iter != voxel_map_.end()) { voxel_map_[position]->UpdateOctoTree(p_v); }
-    else
+    VoxelOctoTree *&octo_tree = voxel_map_[position];
+    if (octo_tree == nullptr)
     {
-      VoxelOctoTree *octo_tree = new VoxelOctoTree(max_layer, 0, layer_init_num[0], max_points_num, planer_threshold);
-      voxel_map_[position] = octo_tree;
-      voxel_map_[position]->layer_init_num_ = layer_init_num;
-      voxel_map_[position]->quater_length_ = voxel_size / 4;
-      voxel_map_[position]->voxel_center_[0] = (0.5 + position.x) * voxel_size;
-      voxel_map_[position]->voxel_center_[1] = (0.5 + position.y) * voxel_size;
-      voxel_map_[position]->voxel_center_[2] = (0.5 + position.z) * voxel_size;
-      voxel_map_[position]->UpdateOctoTree(p_v);
+      octo_tree = new VoxelOctoTree(max_layer, 0, layer_init_num[0], max_points_num, planer_threshold);
+      octo_tree->layer_init_num_ = layer_init_num;
+      octo_tree->quater_length_ = voxel_size / 4;
+      octo_tree->voxel_center_[0] = (0.5 + position.x) * voxel_size;
+      octo_tree->voxel_center_[1] = (0.5 + position.y) * voxel_size;
+      octo_tree->voxel_center_[2] = (0.5 + position.z) * voxel_size;
     }
+    voxel_of[i] = octo_tree;
   }
+  // Voxels do not depend on each other, and all points of a voxel go to the same part, in their order.
+  const int parts = 64;
+  std::vector<uint8_t> part_of(plsize);
+  for (int i = 0; i < plsize; i++) { part_of[i] = (reinterpret_cast<uintptr_t>(voxel_of[i]) >> 5) * 0x9E3779B97F4A7C15ull >> 58; }
+  parallel_loop(parts, 1, [&](int part)
+  {
+    for (int i = 0; i < plsize; i++)
+    {
+      if (part_of[i] == part && voxel_of[i] != nullptr) { voxel_of[i]->UpdateOctoTree(input_points[i]); }
+    }
+  });
 }
 
 void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, std::vector<PointToPlane> &ptpl_list)
@@ -684,21 +696,12 @@ void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, s
   int max_layer = config_setting_.max_layer_;
   double voxel_size = config_setting_.max_voxel_size_;
   double sigma_num = config_setting_.sigma_num_;
-  std::mutex mylock;
   ptpl_list.clear();
-  std::vector<PointToPlane> all_ptpl_list(pv_list.size());
-  std::vector<bool> useful_ptpl(pv_list.size());
-  std::vector<size_t> index(pv_list.size());
-  for (size_t i = 0; i < index.size(); ++i)
-  {
-    index[i] = i;
-    useful_ptpl[i] = false;
-  }
-  #ifdef MP_EN
-    omp_set_num_threads(MP_PROC_NUM);
-    #pragma omp parallel for
-  #endif
-  for (int i = 0; i < index.size(); i++)
+  const int size = static_cast<int>(pv_list.size());
+  // One byte per point, not one bit: every thread writes only its own entries, so no lock is needed.
+  if (all_ptpl_list_.size() < pv_list.size()) all_ptpl_list_.resize(pv_list.size());
+  std::vector<char> useful_ptpl(pv_list.size(), 0);
+  parallel_loop(size, 32, [&](int i)
   {
     pointWithVar &pv = pv_list[i];
     float loc_xyz[3];
@@ -756,21 +759,13 @@ void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, s
     }
     if (is_sucess)
     {
-      mylock.lock();
-      useful_ptpl[i] = true;
-      all_ptpl_list[i] = single_ptpl;
-      mylock.unlock();
+      useful_ptpl[i] = 1;
+      all_ptpl_list_[i] = single_ptpl;
     }
-    else
-    {
-      mylock.lock();
-      useful_ptpl[i] = false;
-      mylock.unlock();
-    }
-  }
+  });
   for (size_t i = 0; i < useful_ptpl.size(); i++)
   {
-    if (useful_ptpl[i]) { ptpl_list.push_back(all_ptpl_list[i]); }
+    if (useful_ptpl[i]) { ptpl_list.push_back(all_ptpl_list_[i]); }
   }
 }
 

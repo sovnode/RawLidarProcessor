@@ -75,3 +75,4 @@ swiftc -O native/metal_colorizer/main.swift -o build/native/metal_colorizer -fra
 build/native/metal_colorizer --probe
 ls -la build/native/fastlivo2
 build/native/fastlivo2 --version
+build/native/cloud_refine --version

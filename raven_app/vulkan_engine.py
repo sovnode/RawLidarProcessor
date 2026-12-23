@@ -105,7 +105,8 @@ def _view_advanced(path, photometric, images_dir):
 
 
 def colorize_views(points, views, work_dir, device_id=-1, masks_dir=None, images_dir=None,
-                   photometric=None, point_times=None, view_times=None, time_window=0.0):
+                   photometric=None, point_times=None, view_times=None, time_window=0.0,
+                   view_ranks=None, time_scale=1.0, view_covered=None):
     """Return RGB8, or None on native failure so callers can run the CPU fallback.
 
     Protocol RVC1/RVC2: uint32 point/view counts, packed float4 points; each view is
@@ -118,8 +119,22 @@ def colorize_views(points, views, work_dir, device_id=-1, masks_dir=None, images
     RVT1..RVT6 are the time-gated forms of RVC1..RVC6: point w is the scan time and
     each view's 24 values are followed by float32 (view time, window). A view only
     sees points scanned within ±window of its time (window 0 = ungated view).
+    RVS1..RVS6 (when view_ranks is given) are RVT jobs for a scanner that moves among people: each
+    view's time gate is followed by float32 (rank, time_scale) and 24 uint32 (view_covered). Photos rank
+    lower the further they are in time from the point's scan (half at time_scale seconds) and with a low
+    view rank (blur); overexposed pixels, and surfaces that only a slope-aware depth test finds visible,
+    are used when nothing better exists instead of leaving the point without colour.
+    view_covered, shape (views, 24, 32), marks the cells of each photo that show something in front of
+    the scene (the person with the scanner): they come last of all.
     """
     timed = time_window > 0 and point_times is not None and view_times is not None
+    moving = view_ranks is not None
+    if moving and (not timed or len(view_ranks) != len(views) or not time_scale > 0):
+        raise ValueError('view_ranks need one rank per view, scan times and a time window')
+    covered = np.zeros((len(views), 24, 32), dtype=bool) if view_covered is None else np.asarray(view_covered, dtype=bool)
+    if covered.shape != (len(views), 24, 32) or (covered.any() and not moving):
+        raise ValueError('view_covered needs 24 rows of 32 cells per view, and view_ranks')
+    covered = np.packbits(covered, axis=2, bitorder='little')
     if timed and (len(point_times) != len(points) or len(view_times) != len(views)):
         raise ValueError('point_times/view_times must match points/views')
     if masks_dir is not None and images_dir is None:
@@ -145,7 +160,7 @@ def colorize_views(points, views, work_dir, device_id=-1, masks_dir=None, images
                          b'RVC3' if photometric is not None else
                          b'RVC2' if masks_dir is not None else b'RVC1')
                 if timed:
-                    magic = b'RVT' + magic[3:]
+                    magic = (b'RVS' if moving else b'RVT') + magic[3:]
                     time_origin = float(np.min(point_times))
                 stream.write(struct.pack('<4sII', magic, len(points), len(views)))
                 # Shift large survey coordinates before float32 conversion.
@@ -169,6 +184,9 @@ def colorize_views(points, views, work_dir, device_id=-1, masks_dir=None, images
                         view_time = view_times[view_i]
                         gate = (0.0, 0.0) if view_time is None else (view_time - time_origin, time_window)
                         np.asarray(gate, dtype='<f4').tofile(stream)
+                        if moving:
+                            np.asarray((view_ranks[view_i], time_scale), dtype='<f4').tofile(stream)
+                            covered[view_i].tofile(stream)       # a little-endian uint32 per row, bit = column
                     if masks_dir is not None:
                         from raven_app.person_masks import mask_path
                         mask = mask_path(path, images_dir, masks_dir)

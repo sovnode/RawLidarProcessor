@@ -32,6 +32,8 @@ def main(argv=None):
     parser.add_argument('--loop-closure', action='store_true')
     parser.add_argument('--steam-filter', choices=settings_module.STEAM_CHOICES, metavar='LEVEL',
                         help='Remove steam, smoke and dust: ' + ', '.join(settings_module.STEAM_CHOICES) + ' (default: off)')
+    parser.add_argument('--moving-filter', choices=settings_module.MOVING_CHOICES, metavar='LEVEL',
+                        help='Remove people and things that moved: ' + ', '.join(settings_module.MOVING_CHOICES) + ' (default: off)')
     parser.add_argument('--noise-filter', choices=settings_module.NOISE_CHOICES, metavar='LEVEL',
                         help='Remove stray points: ' + ', '.join(settings_module.NOISE_CHOICES) + ' (default: off)')
     parser.add_argument('--thin', type=float, metavar='CM', choices=settings_module.THIN_CHOICES_CM,
@@ -70,6 +72,8 @@ def main(argv=None):
         settings['thin_spacing_cm'] = args.thin
     if args.steam_filter is not None:
         settings['steam_filter'] = args.steam_filter
+    if args.moving_filter is not None:
+        settings['moving_filter'] = args.moving_filter
     if args.noise_filter is not None:
         settings['noise_filter'] = args.noise_filter
     if args.smooth is not None:
@@ -101,7 +105,7 @@ def _single(capture, output, settings):
 
     def progress(stage, fraction, message):
         line = f'[{pipeline.STAGE_LABELS[stage]}] {message}'
-        if line != last[0] and (fraction is None or fraction in (0.0, 1.0) or stage != 'export'):
+        if line != last[0]:                                    # once per step; the fraction is for the window
             print(line, flush=True)
             last[0] = line
     try:
@@ -123,7 +127,7 @@ def _batch(batch, captures, output, settings):
     def progress(index, state, stage, fraction, message):
         label = pipeline.STAGE_LABELS.get(stage, '')
         line = f'{names[index]:<{width}}  {state:<9} {label + ": " if label and state in ("running", "waiting") else ""}{message}'
-        if last.get(index) != line and (fraction is None or fraction in (0.0, 1.0) or stage != 'export'):
+        if last.get(index) != line:
             print(line, flush=True)
             last[index] = line
     def interrupt(*_):

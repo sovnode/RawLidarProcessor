@@ -38,6 +38,8 @@ void main() {
 
     vec3 s = scores[idx].xyz;
     uvec3 c_raw = colors[idx].xyz;
+    // second-chance and overexposed views count only when there is nothing better
+    s = mix(s, vec3(0.0), lessThan(s, vec3(1e-4 * max(s.x, max(s.y, s.z)))));
 
     int valid_views = 0;
     if (s.x > 0.0) valid_views++;
@@ -76,7 +78,7 @@ void main() {
             final_colors[idx] = pack_rgb(w1 >= w2 ? c1 : c2);
             return;
         }
-        vec3 blended = (w1 * c1 + w2 * c2) / max(w1 + w2, 1e-6);
+        vec3 blended = (w1 * c1 + w2 * c2) / (w1 + w2);  // both are > 0, but can be as small as 1e-17
         final_colors[idx] = pack_rgb(blended);
         return;
     }

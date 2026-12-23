@@ -15,6 +15,7 @@ which is included as part of this source code package.
 
 #include "common_lib.h"
 #include <Eigen/Dense>
+#include <atomic>
 #include <fstream>
 #include <math.h>
 #include <mutex>
@@ -30,7 +31,7 @@ which is included as part of this source code package.
 #define VOXELMAP_HASH_P 116101
 #define VOXELMAP_MAX_N 10000000000
 
-static int voxel_plane_id = 0;
+static std::atomic<int> voxel_plane_id{0};  // several threads make planes
 
 typedef struct VoxelMapConfig
 {
@@ -250,6 +251,8 @@ public:
   void clearMemOutOfMap(const int64_t& x_max,const int64_t& x_min,const int64_t& y_max,const int64_t& y_min,const int64_t& z_max,const int64_t& z_min );
 
 private:
+  std::vector<PointToPlane> all_ptpl_list_;  // working space of BuildResidualListOMP, kept from call to call
+
   void GetUpdatePlane(const VoxelOctoTree *current_octo, const int pub_max_voxel_layer, std::vector<VoxelPlane> &plane_list);
 
   void pubSinglePlane(visualization_msgs::MarkerArray &plane_pub, const std::string plane_ns, const VoxelPlane &single_plane, const float alpha,

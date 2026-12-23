@@ -14,9 +14,10 @@ layout(std140, set = 0, binding = 0) uniform CameraUBO {
     uint num_points;    // 4 bytes:  total points
     float time_window;  // 4 bytes:  ±seconds between point scan time and view time; 0 disables
     vec4 log_gain;      // RGB log exposure / white balance; w enables correction
-    vec4 vignette;      // achromatic k1, k2, k3 for r^2, r^4, r^6
-    vec4 ppisp_h[3];    // row-major 3x3; row0.w enables the advanced path
+    vec4 vignette;      // achromatic k1, k2, k3 for r^2, r^4, r^6; w = seconds over which a photo loses rank (RVS jobs)
+    vec4 ppisp_h[3];    // row-major 3x3; row0.w enables the advanced path; RVS jobs: row1.w = rank of this photo, row2.w = 1
     vec4 bilateral_grid[36]; // [depth=4,height=3,width=3,RGB], one vec4 per cell
+    uvec4 covered[6];   // RVS jobs: 32 x 24 cells over the photo, a word per row; bit set = something is in front of the scene
 };
 
 struct Point3D {
@@ -41,6 +42,12 @@ layout(std430, set = 0, binding = 4) buffer TopScores {
 layout(std430, set = 0, binding = 5) buffer TopColors {
     uvec4 colors[]; // .x = color1, .y = color2, .z = color3 (each packed RGB8)
 };
+
+bool is_covered(float u, float v) {
+    int column = clamp(int(u * 32.0 / (zbuf_scale.x * float(zbuf_size.x))), 0, 31);
+    int row = clamp(int(v * 24.0 / (zbuf_scale.y * float(zbuf_size.y))), 0, 23);
+    return ((covered[row >> 2][row & 3] >> uint(column)) & 1u) != 0u;
+}
 
 vec3 srgb_to_linear(vec3 c) {
     bvec3 low = lessThanEqual(c, vec3(0.04045));
@@ -156,27 +163,50 @@ void main() {
 
     // Use the nearest valid sample in a 3x3 neighborhood.  The depth pass
     // can leave sparse holes when a foreground surface lands between cells.
+    bool moving = ppisp_h[2].w > 0.5;
+    const float empty_cell = 1e9;
+    float cell[9];
     uint nearest_depth_fixed = 0xffffffffu;
     for (int dy = -1; dy <= 1; ++dy) {
-        int ny = vg + dy;
-        if (ny < 0 || ny >= zbuf_size.y) continue;
         for (int dx = -1; dx <= 1; ++dx) {
-            int nx = ug + dx;
-            if (nx < 0 || nx >= zbuf_size.x) continue;
-            uint candidate = depth_grid[ny * zbuf_size.x + nx];
+            int nx = ug + dx, ny = vg + dy;
+            uint candidate = 0xffffffffu;
+            if (nx >= 0 && nx < zbuf_size.x && ny >= 0 && ny < zbuf_size.y) candidate = depth_grid[ny * zbuf_size.x + nx];
+            cell[(dy + 1) * 3 + dx + 1] = candidate == 0xffffffffu ? empty_cell : float(candidate) / 1000.0;
             if (candidate < nearest_depth_fixed) nearest_depth_fixed = candidate;
         }
     }
     if (nearest_depth_fixed == 0xffffffffu) return;
     float nearest_d = float(nearest_depth_fixed) / 1000.0;
     float visibility_tolerance = max(0.03, 0.01 * nearest_d);
-    if (d > nearest_d + visibility_tolerance) return;
+    float rank = 1.0;
+    // A sloping surface puts nearer points in the cells beside it, so the test above calls it hidden.
+    // Second chance ("moving scanner" jobs): follow the slope. The gentler side is taken, so a step at an
+    // edge does not count as a slope. Such a view ranks below every clear one and is used only without them.
+    if (d > nearest_d + visibility_tolerance) {
+        if (!moving) return;
+        float centre = cell[4];
+        float across = min(abs(centre - cell[3]), abs(cell[5] - centre));
+        float down = min(abs(centre - cell[1]), abs(cell[7] - centre));
+        float slope = (across < 1e8 ? across : 0.0) + (down < 1e8 ? down : 0.0);
+        float allowed = max(0.03, 0.01 * min(centre, d)) + slope;
+        if (d > centre + allowed || nearest_d < centre - allowed - slope) return;
+        rank = 1e-12;
+    }
 
     // 2. Score calculation: favors closer and center-of-lens rays
     float norm_r = r_px / max_radius;
     float angle_weight = 1.0 - 0.5 * norm_r * norm_r;
     float dist_weight = pow(max(d, 0.5), 1.5);
     float score = angle_weight / dist_weight;
+    if (moving) {
+        // Something was in front of the scene there, such as the person with the scanner: the last resort.
+        if (is_covered(u, v)) rank = 1e-17;
+        // The laser saw this spot when it was scanned, so a photo from that moment sees it too: nobody
+        // has walked in between. Steady photos (no motion blur) rank higher.
+        float late = (points[idx].scan_time - C_world.w) / max(vignette.w, 1e-3);
+        score *= rank * ppisp_h[1].w / (1.0 + late * late);
+    }
 
     // 3. Top-3 Consensus Slot Insertion
     vec3 cur_scores = scores[idx].xyz;
@@ -186,6 +216,11 @@ void main() {
         // Hardware bilinear texture sampling
         vec2 norm_uv = vec2((u + 0.5) / (zbuf_scale.x * float(zbuf_size.x)), (v + 0.5) / (zbuf_scale.y * float(zbuf_size.y)));
         vec3 sampled_rgb = texture(cameraTexture, norm_uv).rgb;
+        float brightest = max(sampled_rgb.r, max(sampled_rgb.g, sampled_rgb.b)), darkest = min(sampled_rgb.r, min(sampled_rgb.g, sampled_rgb.b));
+        if (moving && (brightest >= 0.98 || (brightest >= 0.9 && darkest <= 0.012))) {  // overexposed or glare: the true colour is lost
+            score *= 1e-5;
+            if (score <= min_top) return;
+        }
 
         // RVC1/RVC2 and zero-coefficient RVC3 retain the original exact path.
         // Correct each sampled observation in linear sRGB without rewriting
@@ -200,8 +235,8 @@ void main() {
                 float r4 = r2 * r2;
                 float r6 = r4 * r2;
                 float vignette_log = vignette.x * r2 + vignette.y * r4 + vignette.z * r6;
-                vec3 log_correction = clamp(log_gain.xyz + vec3(vignette_log),
-                                            vec3(-0.693147181), vec3(0.693147181));
+                float limit = moving ? 1.6 : 0.693147181;  // self-exposing cameras differ by more than a factor of two
+                vec3 log_correction = clamp(log_gain.xyz + vec3(vignette_log), vec3(-limit), vec3(limit));
                 linear_rgb *= exp(-log_correction);
             }
             // PPISP homography and the compact bilateral grid are evaluated

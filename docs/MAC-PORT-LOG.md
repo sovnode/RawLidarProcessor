@@ -11,6 +11,115 @@ Rules for Windows work (set by the user on 2026-12-17):
 
 ---
 
+## 2026-12-22 · Better colours and surfaces, 70 m range, much faster (made on the Mac, to check on Windows)
+
+The three scans that were also processed with RayStudio showed where this app was weaker: 9 to 12% of the points had
+no colour, colours were less crisp, surfaces close up were thinner in points, and people walking by left traces. All
+four are fixed, and a whole run takes a quarter to a third of the time. Colouring takes longer, because it measures the
+camera clocks and the brightness of the photos first. No setting has to change, and saved settings keep working.
+
+**1. Colours** (`raven_app/eagle_photos.py`, `eagle_cameras.py`, `vulkan_engine.py`, both colorizers)
+- The scanner stamps its photos too early, by whole camera frames of 91 ms: usually one, on some recordings none or
+  two for one camera. At walking pace that shifts colours by 10 to 20 cm. The delay is now measured per camera from
+  the photos themselves (`report.color.camera_clock_ms`).
+- The four cameras expose independently. Each photo gets a brightness correction from what it shares with others.
+- New job kind `RVS1..6`: photos taken close to the moment of the laser hit count most (nobody has walked in between),
+  steady photos count more than blurred ones, burnt-out pixels and glare (one channel near the top, another at zero)
+  are used last, and a point that every photo seems to hide only because its surface slopes gets a second chance
+  instead of staying grey.
+- **The person with the scanner is kept out of the colours.** They are in most photos, but the laser drops everything
+  nearer than about 0.8 m, so hair and clothes ended up as dark dots on the walls behind. Each photo is now judged in
+  32 x 24 cells (`eagle_photos.compare_photos`). A cell is not trusted when next to no laser returns came from there
+  within a second of the photo, or when over 35% of the points in it look different in the other photos. The same
+  test catches passers-by and the surroundings of glare. Such cells still colour what nothing else saw. In the job
+  file they follow each photo's rank and time scale as 24 `uint32` (one per row, bit = column), and the camera block
+  of the Vulkan program grew from 816 to 912 bytes. `report.color.photo_area_covered` is the share of the photos'
+  area that is not trusted.
+- **The committed `.spv` files are compiled from the new shaders** with `tools/compile_shaders.py`, which uses the
+  compiler inside PyQt6's Qt, so no Vulkan SDK is needed. The old shaders compiled this way gave the committed files
+  back, instruction for instruction. `tests/test_vulkan_shaders.py` (Mac only) fails when they fall behind the sources.
+- Photos are read with `np.fromfile` and `cv2.imdecode`, because `cv2.imread` cannot open folders with an umlaut on
+  Windows. `requirements.txt` now asks for SciPy 1.12 or later.
+- The Windows shaders were run on the Mac's GPU, translated to Metal by the same Qt library: the colorizer tests pass,
+  and on a real scan of 17 M points 99.994% of the colours were within one level (of 255) of the Mac program's.
+  What is untested is the Vulkan program around them (`native/vulkan_colorizer/src/main.cpp`). For that,
+  `test_the_whole_colour_step` in `tests/test_eagle_photos.py` colours a made-up room with the real program, whichever
+  the computer has, and compares the result with the colours the room was given.
+
+**2. Clean-up** (`native/cloud_refine/main.cpp`, new; `rawlidarprocessor/refine.py` now only calls it)
+- One C++ program without libraries does the steam, moving-things and noise filters, smoothing and thinning. Steam
+  and light noise remove the same points as before; standard and strong noise the same strays and nearly the same clumps.
+- **Moving things** (new, off by default, `--moving-filter standard`, hover box): removes people who walked by. A spot
+  is cleared when laser beams ended there at one time and went straight through at another. Within 10 m of the scanner.
+  Small groups of such spots also turn up on fixed things, so they only count when at least 10,000 beams would have ended
+  in them, had the thing still been there.
+- **Smoothing** is new. Every point goes onto surfaces fitted to all measured points around it at four sizes (2.5 to
+  14 cm radius), and the largest that agrees with the smaller ones is used. On simulated scans of known shapes the
+  error that is left is about half of the old version's or less on walls, edges, 2 cm steps and pipes from 6 cm across, a
+  twentieth on 2.5 cm panels, and the same on 3 cm pipes and cables. Standard moves points up to 2.5 cm (before: 2 cm).
+- **Loose points** (with the noise filter and standard or strong smoothing): what lies over 2.5 cm from its surface, with
+  almost nothing within 2.5 cm but over 200 times as much in the 15 cm block around it, is dropped (on a wall it is 11
+  times, on a 5 mm cable in front of one about 100). Most were measured from far away. On three scans that was 0.25 to
+  0.27% of the points; RayStudio's clouds had something in the same spot for a fifth of them.
+- Thinning has a new size, 0.3 cm. After smoothing it uses the same cubes as before smoothing: with others, points shared
+  cubes and left gaps, up to a fifth of the points in a test on flat walls.
+
+**3. Map** (`FAST-LIVO2/`, `native/main.cpp`, `native/native_runtime.h`, `raven_app/bag_io.py`)
+- The saved map reaches 70 m instead of 32 m (`pcd_save: max_range` in `eagle.yaml`). The estimator still uses 32 m, so
+  the path is the same to the last digit.
+- Scans are read without building one Python object per point, short loops use `parallel_loop.h` instead of OpenMP, and
+  the map goes to disk scan by scan (`all_raw_points.pcd.part` until it is complete) instead of staying in memory.
+
+**4. Loop closure** (`raven_app/slam_refinement*.py`, `pipeline.close_loops`): drift is measured first, which takes
+seconds. The long refinement runs only when there is drift to correct (`"status": "no_drift"` otherwise).
+
+**5. Disk space** (`pipeline.py`: `check_space`, `export`): results are larger now, and a full disk used to show only at
+the very end. A run that cannot fit now stops early and says how much room it needs: before it starts when not even a low
+guess from the size of the recording fits, and otherwise as soon as the map is built and the number of points is known. On
+four real runs that second figure was 4 to 10% below what they used, so it does not stop a run that would fit. When
+writing a file fails or is cancelled, the half-written file is deleted. Tests in `tests/test_rawlidarprocessor_batch.py`.
+
+**6. Several scans at once** (`batch.py`): the memory a scan needs is now judged from the size of its recording (3 GB, and
+2 GB for every GB in the `LIDAR_*.bag` files). One that does not fit beside those already running waits, and a shorter one
+may go first. On a computer with 16 GB, two 4.5-minute scans still run side by side and a 9.5-minute scan runs alone; with
+64 GB nothing changes.
+
+Other files: `settings.py`, `__main__.py`, `gui.py`, `pipeline.py`, `native/CMakeLists.txt`, `tools/build_mac.sh`,
+`tools/build_windows.ps1` (builds `cloud_refine`, 8 smoke checks instead of 7), `tests/`.
+
+Measured on the Mac (8 cores, 16 GB of RAM), everything on (loop closure, steam and moving-things standard, noise
+light, smoothing standard), every point kept, E57 + RCS, while other programs used one to two of the eight cores:
+
+| | 1.6-minute scan | 3.3-minute scan | 9.5-minute scan |
+|---|---|---|---|
+| Points in the map | 17.3 M | 35.8 M | 97.0 M |
+| Map | 14 s | 20 s | 44 s |
+| Loop closure (measures the drift, finds none) | 2 s | 4 s | 12 s |
+| Colour | 21 s | 42 s | 121 s |
+| Clean-up, mostly smoothing | 30 s | 60 s | 235 s |
+| E57 and RCS | 10 s | 20 s | 49 s |
+| Whole run | 78 s | 148 s | 465 s |
+| Whole run, other programs using 3 to 4 cores | 130 s | 204 s | 634 s |
+| Version before, one point per 2 cm | 230 s | 668 s | 1757 s |
+| Peak memory | 5.1 GB | 5.0 GB | 7.1 GB |
+| Points with a colour | 99.96% | 99.97% | 99.98% |
+
+Windows test:
+1. Run `tools\build_windows.ps1`. New program `cloud_refine.exe`; the smoke test has 8 checks. It is the first time
+   Visual Studio compiles `cloud_refine`, `parallel_loop.h` and the RVS part of `vulkan_colorizer`. An older `.venv` may
+   need `pip install -r requirements.txt` again (SciPy 1.12).
+2. `python -m pytest tests/test_rawlidarprocessor_refine.py tests/test_rawlidarprocessor_gui.py
+   tests/test_rawlidarprocessor_batch.py tests/test_eagle_livox.py tests/test_eagle_photos.py
+   tests/test_refinement_convergence_fallback.py`. None of `test_the_whole_colour_step` may be skipped: a skip means that the
+   Vulkan program was not found or found no graphics chip.
+3. Process the 3-minute test scan without options. Expect `color.colored_fraction` above 0.99 (it was 0.89), four
+   `measured` cameras in `color.camera_clock_found`, and sharper colours: compare a sign or a door frame with the old cloud.
+4. Process it again with `--loop-closure --moving-filter standard --noise-filter light --smooth standard`. The report's
+   `refine` part lists `moving_points`; `loop_closure.status` is `no_drift` after a few seconds.
+5. Open the window: Options has a new choice, Moving things, with a hover box; four rows of two choices; no label cut off.
+6. Watch the memory while the map is built: it should stay under 2 GB, however long the scan is.
+- [ ] Checked on Windows:
+
 ## 2026-12-22 · Steam filter (made on the Mac, to check on Windows)
 
 What: a new clean-up option, off by default, that runs before the noise filter. For the 30 cm block around each
@@ -55,7 +164,7 @@ Files: `refine.py`, `settings.py` (`noise_filter`, `smooth` is now text), `pipel
 (`--noise-filter LEVEL`, `--smooth [LEVEL]`), `gui.py` (three rows with hover boxes), `tests/test_rawlidarprocessor_refine.py`.
 
 Measured on the Mac:
-(Apple M1 Pro, 8 cores, 16 GB)
+(8 cores, 16 GB of RAM)
 - 3-minute scan, 23.2 M points: light, standard and strong noise filter remove 0.4%, 0.9% and 2.5% of the points.
 - Surface noise there (sigma over 48 neighbours, every cloud thinned to 1 cm, median): 10.5 mm raw, 5.3 mm with
   `--noise-filter light --thin 1 --smooth standard`; RayStudio goes from 11.0 to 6.8 mm.

@@ -8,9 +8,9 @@ Default: builds everything RawLidarProcessor needs and runs a smoke test.
   2. .venv (Python 3.12) with requirements.txt, PyQt6, the desktop UI's widget packages
      (PyQt6-Fluent-Widgets, PyQt6-Frameless-Window) and pytest;
   3. vcpkg packages (PCL, OpenCV, yaml-cpp) for x64-windows;
-  4. fastlivo2.exe and vulkan_colorizer.exe from native/ (CMake + Visual Studio);
+  4. fastlivo2.exe, cloud_refine.exe and vulkan_colorizer.exe from native/ (CMake + Visual Studio);
   5. rcs_export.exe with tools/build_rcs_export.py (.NET SDK);
-  6. copies the three tools and their DLLs into bin/, where rawlidarprocessor.pipeline.tool(),
+  6. copies the four tools and their DLLs into bin/, where rawlidarprocessor.pipeline.tool(),
      raven_app.cli.engine() and raven_app.vulkan_engine.get_vulkan_bin() all look;
   7. smoke test: version / probe output of every tool and where it landed.
 Re-running is safe: finished steps are skipped or are quick no-ops.
@@ -271,7 +271,7 @@ Invoke-Checked $venvPython @('-m', 'pip', 'install', '--disable-pip-version-chec
 Write-Host "Python packages installed into $venvPython"
 
 # ---------------------------------------------------------------------------------------------
-Write-Step "Native build: fastlivo2 and vulkan_colorizer ($Generator)"
+Write-Step "Native build: fastlivo2, cloud_refine and vulkan_colorizer ($Generator)"
 $nativeBuild = Join-Path $projectRoot 'build/native'
 $cache = Join-Path $nativeBuild 'CMakeCache.txt'
 if (Test-Path -LiteralPath $cache) {
@@ -314,11 +314,12 @@ Invoke-Checked cmake $configureArguments
 if ($LidarCamera360Package) {
     Invoke-Checked cmake @('--build', 'build/native', '--config', 'Release', '--parallel')
 } else {
-    Invoke-Checked cmake @('--build', 'build/native', '--config', 'Release', '--parallel', '--target', 'fastlivo2', 'vulkan_colorizer')
+    Invoke-Checked cmake @('--build', 'build/native', '--config', 'Release', '--parallel', '--target', 'fastlivo2', 'cloud_refine', 'vulkan_colorizer')
 }
 $fastlivoBuilt = Join-Path $projectRoot 'build/native/Release/fastlivo2.exe'
+$refineBuilt = Join-Path $projectRoot 'build/native/Release/cloud_refine.exe'
 $colorizerDir = Join-Path $projectRoot 'build/native/vulkan_colorizer/Release'
-foreach ($built in @($fastlivoBuilt, (Join-Path $colorizerDir 'vulkan_colorizer.exe'))) {
+foreach ($built in @($fastlivoBuilt, $refineBuilt, (Join-Path $colorizerDir 'vulkan_colorizer.exe'))) {
     if (-not (Test-Path -LiteralPath $built)) { throw "The build finished but $built is missing." }
 }
 
@@ -363,6 +364,7 @@ $binDir = Join-Path $projectRoot 'bin'
 $shaderDir = Join-Path $binDir 'shaders'
 New-Item -ItemType Directory -Force -Path $binDir, $shaderDir | Out-Null
 Copy-Item -LiteralPath $fastlivoBuilt -Destination $binDir -Force
+Copy-Item -LiteralPath $refineBuilt -Destination $binDir -Force
 Copy-Item -Path (Join-Path $projectRoot 'build/native/Release/*.dll') -Destination $binDir -Force -ErrorAction SilentlyContinue
 Copy-Item -LiteralPath (Join-Path $colorizerDir 'vulkan_colorizer.exe') -Destination $binDir -Force
 Copy-Item -Path (Join-Path $colorizerDir '*.dll') -Destination $binDir -Force -ErrorAction SilentlyContinue
@@ -383,6 +385,7 @@ function Test-Tool([string]$Name, [string]$Program, [string[]]$Arguments, [strin
     $results.Add([pscustomobject]@{ Name = $Name; Ok = $ok })
 }
 Test-Tool 'fastlivo2 (SLAM engine)' (Join-Path $binDir 'fastlivo2.exe') @('--version') 'fastlivo2 native'
+Test-Tool 'cloud_refine (clean-up)' (Join-Path $binDir 'cloud_refine.exe') @('--version') 'cloud_refine 1'
 Test-Tool 'vulkan_colorizer (GPU colour)' (Join-Path $binDir 'vulkan_colorizer.exe') @('--probe') 'Vulkan device:'
 Test-Tool 'rcs_export (E57/RCS writer)' (Join-Path $binDir 'rcs_export.exe') @('--version') 'rcs_export \(Ray2RCS engine'
 Test-Tool 'RawLidarProcessor package' $venvPython @('-m', 'rawlidarprocessor', '--version') 'RawLidarProcessor'

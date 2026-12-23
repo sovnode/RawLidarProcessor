@@ -5,6 +5,9 @@ at each record's scan time. No dataset coordinates or manual revisits are used.
 """
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.spatial import cKDTree
@@ -104,26 +107,29 @@ def doubled_surfaces(nodes, parameters=None, seconds_apart=25., reach_m=8., gate
     clouds = [rotation.apply(node.points[::stride])+position for node, (rotation, position) in zip(nodes, poses)]
     trees = [cKDTree(cloud) for cloud in clouds]
     centers = np.array([position for _, position in poses])
-    fitted = []
-    for tree, cloud in zip(trees, clouds):
-        _, neighbours = tree.query(cloud, k=min(12, len(cloud)), workers=-1)
+
+    def sightings(j):
+        """Offsets of the planes of submap j as every other submap saw them."""
+        tree, cloud = trees[j], clouds[j]
+        others = [i for i in range(len(nodes)) if i != j and
+                  abs(nodes[i].timestamp-nodes[j].timestamp) >= seconds_apart and
+                  np.linalg.norm(centers[i]-centers[j]) <= reach_m]
+        offsets = []
+        if not others:
+            return offsets
+        _, neighbours = tree.query(cloud, k=min(12, len(cloud)))
         patch = cloud[neighbours]
         patch = patch-patch.mean(axis=1, keepdims=True)
         values, vectors = np.linalg.eigh(np.einsum('nki,nkj->nij', patch, patch)/patch.shape[1])
         flatness = np.sqrt(np.maximum(values[:, 0], 0)/np.maximum(values[:, 1], 1e-12))
-        fitted.append((vectors[:, :, 0], flatness))
-    offsets = []
-    for j, (normals, flatness) in enumerate(fitted):
-        for i in range(len(nodes)):
-            if i == j or abs(nodes[i].timestamp-nodes[j].timestamp) < seconds_apart or \
-                    np.linalg.norm(centers[i]-centers[j]) > reach_m:
-                continue
-            distances, index = trees[j].query(clouds[i], distance_upper_bound=gate_m, workers=-1)
+        normals = vectors[:, :, 0]
+        for i in others:
+            distances, index = tree.query(clouds[i], distance_upper_bound=gate_m)
             hit = np.isfinite(distances)
             hit[hit] = flatness[index[hit]] < .12
             if hit.sum() < 300:
                 continue
-            normal, source, target = normals[index[hit]], clouds[i][hit], clouds[j][index[hit]]
+            normal, source, target = normals[index[hit]], clouds[i][hit], cloud[index[hit]]
             # the two faces of a wall are not a doubled wall
             same_side = np.einsum('ij,ij->i', normal, centers[i]-source)*np.einsum('ij,ij->i', normal, centers[j]-target) > 0
             if same_side.sum() < 300:
@@ -132,6 +138,10 @@ def doubled_surfaces(nodes, parameters=None, seconds_apart=25., reach_m=8., gate
             axis = np.abs(normal).argmax(axis=1)
             signed = np.einsum('ij,ij->i', normal, source-target)*np.sign(normal[np.arange(len(normal)), axis])
             offsets.extend(abs(np.median(signed[axis == k])) for k in range(3) if (axis == k).sum() >= 200)
+        return offsets
+
+    with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        offsets = [offset for found in pool.map(sightings, range(len(nodes))) for offset in found]
     offsets = np.asarray(offsets)
     if not len(offsets):
         return {'plane_pairs': 0, 'share_over_3cm': None, 'share_over_6cm': None}

@@ -30,24 +30,25 @@ from pathlib import Path
 from . import pipeline, settings as settings_module
 
 #: Measured on an 8-core (6 performance + 2 efficiency), 16 GB Apple Silicon Mac with a 3-minute
-#: and a 4.5-minute Eagle Max scan, fresh output (no reused map):
+#: and a 4.5-minute Eagle Max scan, default settings, fresh output (no reused map):
 #:
-#:   stage      CPU (mean / peak)   peak memory      time, 3 min / 4.5 min scan
-#:   SLAM       3.0 / 4.0 cores     3.2 - 3.7 GB     75 s / 156 s
-#:   colour     2.2 / 2.6 cores     2.3 - 4.3 GB     30 s /  52 s   (GPU, Metal)
-#:   export     1.1 / 2.8 cores     2.2 - 4.9 GB     33 s /  90 s
+#:   stage      alone            both at once
+#:   SLAM       15 s /  39 s     24 s /  60 s   (alone: 4.6 cores and 0.9 GB for the 3-minute scan)
+#:   colour     37 s /  57 s     44 s /  61 s   (GPU, Metal; one at a time)
+#:   export     38 s / 102 s     48 s / 101 s
 #:
-#:   alone: 147 s and 310 s; back to back 457 s; both at once 310 s (32 % less, the lower
-#:   bound: the longer capture's own time).  The two SLAM runs barely slowed each other
-#:   (75 -> 78 s, 156 -> 160 s), because one SLAM run keeps only about 3 cores busy.
+#:   whole run: 93 s and 201 s, so 294 s back to back; both at once 232 s (21 % less).  The most
+#:   memory in use at any time was 4.2 and 5.8 GB alone, and 5.3 GB for both at once.
 #:
 #: So the automatic rule runs two captures at once when there are at least 4 cores and about
 #: 5 GB of RAM per capture beyond a reserve for the system and other programs, lets both build
 #: their maps together, and keeps colouring to one capture at a time on the one GPU.  More than
 #: two at once was not measured, so the automatic rule stops at two; "Up to N at once" allows more.
-CAPTURE_PEAK_GB = 5.0      # one capture at its most memory-hungry stage (4.5-minute scan: 4.9 GB)
+CAPTURE_PEAK_GB = 5.0      # one capture at its most memory-hungry stage, when its size is not known
+CAPTURE_BASE_GB = 3.0      # to keep for a capture of known size: this much, and this much per GB of its laser
+CAPTURE_GB_PER_GB = 2.0    # recording (1.9 GB in a 9.5-minute scan, which took up to 7.4 GB)
 SYSTEM_RESERVE_GB = 6.0    # the system and the programs people keep open beside this one
-CORES_PER_CAPTURE = 4      # one SLAM run keeps ~3 cores busy, plus headroom for an export beside it
+CORES_PER_CAPTURE = 4      # one SLAM run keeps 4 to 5 cores busy when it has them all
 AUTO_MAX_JOBS = 2          # what was measured; more is a choice in the settings
 MIN_SLAM_THREADS = 2
 
@@ -199,6 +200,15 @@ def plan_for(count, setting=0, cores=None, memory_gb=None, threads=0):
     total_threads = threads or cores or 1
     slam_threads = max(MIN_SLAM_THREADS, total_threads // jobs) if jobs > 1 else threads
     return Plan(jobs, jobs, 1, jobs, slam_threads, reason, cores, memory)
+
+
+def peak_memory_gb(folder):
+    """The memory to keep for a capture beside others, from the size of its laser recording."""
+    try:
+        recorded = sum(bag.stat().st_size for bag in Path(folder).glob('LIDAR_*.bag'))
+    except OSError:
+        recorded = 0
+    return CAPTURE_BASE_GB + CAPTURE_GB_PER_GB * recorded / 1e9
 
 
 # --- the child process -------------------------------------------------------------------------
@@ -368,6 +378,8 @@ def run_batch(captures, output_dir, settings=None, progress=None, cancel=None, p
     events = queue.Queue()
     pending = [item for item in items if item.state == 'queued']
     running = {}
+    peak = {item.index: peak_memory_gb(item.folder) for item in pending}
+    room = plan.memory_gb - SYSTEM_RESERVE_GB if plan.memory_gb else float('inf')
     capacity = {'slam': plan.slam_slots, 'color': plan.color_slots, 'export': plan.export_slots}
     cancelled = False
     temp_dir = output_dir / '.batch'
@@ -403,6 +415,11 @@ def run_batch(captures, output_dir, settings=None, progress=None, cancel=None, p
         tell(item, None, 'Starting')
         threading.Thread(target=reader, args=(child,), daemon=True).start()
 
+    def next_capture():
+        """The first one that fits in the memory beside those that run; with none running, any does."""
+        used = sum(peak[index] for index in running)
+        return next((item for item in pending if not running or used + peak[item.index] <= room), None)
+
     def in_use(kind):
         return sum(1 for child in running.values() if child.holding == kind)
 
@@ -424,8 +441,9 @@ def run_batch(captures, output_dir, settings=None, progress=None, cancel=None, p
             if cancel is not None and cancel.is_set():
                 cancelled = True
                 break
-            while pending and len(running) < plan.jobs:
-                start(pending.pop(0))
+            while len(running) < plan.jobs and (item := next_capture()):
+                pending.remove(item)
+                start(item)
             try:
                 child, event = events.get(timeout=0.2)
             except queue.Empty:

@@ -3,7 +3,8 @@
 The Eagle Max records its cameras in IMAGE_*.bag as JPEG frames on the LiDAR clock and
 ships a factory calibration (calibration/calib.json) with fisheye intrinsics and a
 LiDAR-to-camera transform for each of front, back, left and right.  Every frame becomes
-one colorizer view posed from the LIO trajectory.
+one colorizer view posed from the LIO trajectory.  What the calibration leaves out (when
+exactly each photo was taken, how bright it is) is measured from the photos: eagle_photos.py.
 """
 import json
 import time
@@ -17,6 +18,9 @@ CAMERAS = ('front', 'right', 'back', 'left')
 #: bag keeps their frames as read while calib.json describes them upright.  Found by
 #: overlaying LiDAR points on the frames (tools/overlay_check.py).
 EAGLE_MAX_ROTATIONS = {'front': 180, 'right': 180}
+#: a photo taken this long before or after the laser hit a spot counts half for that spot
+PHOTO_TIME_SCALE_S = 1.0
+LOAD_BLOCK = 1 << 20        # points read at a time
 
 
 def extract_frames(image_bags, output_dir, cameras=CAMERAS):
@@ -92,14 +96,18 @@ def load_trajectory(path):
 
 
 def build_views(frames, calibration, trajectory, images_dir, time_offset=0.0, stride=1):
-    """One (path, R_cw, C_world, params) view per frame inside the trajectory, in time order."""
+    """One (path, R_cw, C_world, params) view per frame inside the trajectory, in time order.
+
+    time_offset (seconds, one number or {camera: seconds}) is added to the frames' time stamps.
+    """
     times = trajectory[:, 0]
     slerp = Slerp(times, Rotation.from_quat(trajectory[:, 4:8]))
     views, view_times = [], []
     for camera, items in frames.items():
         params, R_cl, t_cl = calibration[camera]
         selected = items[::stride]
-        stamps = np.asarray([stamp for _, stamp in selected], dtype=np.float64) + time_offset
+        offset = time_offset.get(camera, 0.0) if isinstance(time_offset, dict) else time_offset
+        stamps = np.asarray([stamp for _, stamp in selected], dtype=np.float64) + offset
         inside = (stamps >= times[0]) & (stamps <= times[-1])
         if not inside.any():
             continue
@@ -127,11 +135,16 @@ def load_cloud(pcd_path):
                 break
         if header['DATA'] != 'binary' or set(header['SIZE'].split()) != {'4'} or set(header['TYPE'].split()) != {'F'}:
             raise ValueError('Expected a binary float32 PCD')
-        fields = header['FIELDS'].split()
-        raw = np.fromfile(stream, dtype='<f4', count=int(header['POINTS']) * len(fields)).reshape(-1, len(fields))
-    xyz = raw[:, [fields.index(axis) for axis in 'xyz']]
+        fields, count = header['FIELDS'].split(), int(header['POINTS'])
+        columns, xyz = [fields.index(axis) for axis in 'xyz'], np.empty((count, 3))
+        for start in range(0, count, LOAD_BLOCK):     # a long scan's file is larger than what is needed from it
+            part = xyz[start:start + LOAD_BLOCK]
+            raw = np.fromfile(stream, dtype='<f4', count=len(part) * len(fields))
+            if len(raw) != len(part) * len(fields):
+                raise ValueError('Truncated PCD')
+            part[:] = raw.reshape(-1, len(fields))[:, columns]
     finite = np.isfinite(xyz).all(axis=1)
-    return xyz[finite].astype(np.float64), finite
+    return xyz if finite.all() else xyz[finite], finite
 
 
 def write_ply(path, points, rgb):
@@ -147,10 +160,15 @@ def write_ply(path, points, rgb):
 
 
 def colorize(slam_dir, image_bags, calib_json, output_dir, cameras=CAMERAS, time_window=None,
-             time_offset=0.0, stride=1, trajectory_name=None, rotations=EAGLE_MAX_ROTATIONS):
-    """Colorize slam_dir/pcd/all_raw_points.pcd; returns a report dict."""
+             time_offset=None, stride=1, trajectory_name=None, rotations=EAGLE_MAX_ROTATIONS, log=None):
+    """Colorize slam_dir/pcd/all_raw_points.pcd; returns a report dict.
+
+    time_offset: seconds from a frame's time stamp to the photo; None measures it per camera.
+    """
+    from raven_app import eagle_photos
     from raven_app.time_gating import DEFAULT_TIME_WINDOW_S, point_scan_times
-    from raven_app.vulkan_engine import colorize_views
+    from raven_app.vulkan_engine import _photo_key, colorize_views
+    log = log or (lambda message: None)
     slam_dir, output_dir = Path(slam_dir), Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     report, clock = {}, time.perf_counter()
@@ -165,14 +183,33 @@ def colorize(slam_dir, image_bags, calib_json, output_dir, cameras=CAMERAS, time
     lap('extract')
     trajectories = sorted((slam_dir / 'result').glob('*.txt'))
     trajectory_path = slam_dir / 'result' / trajectory_name if trajectory_name else trajectories[0]
-    views, view_times = build_views(frames, load_calibration(calib_json, cameras, rotations), load_trajectory(trajectory_path),
-                                    output_dir / 'images', time_offset, stride)
+    calibration, trajectory = load_calibration(calib_json, cameras, rotations), load_trajectory(trajectory_path)
     points, finite = load_cloud(slam_dir / 'pcd' / 'all_raw_points.pcd')
     window = DEFAULT_TIME_WINDOW_S if time_window is None else float(time_window)
     point_times = point_scan_times(slam_dir, finite) if window > 0 else None
     lap('load')
+    if time_offset is None:
+        log('Checking the camera clocks')
+        time_offset, found = {camera: eagle_photos.FRAME_S for camera in cameras}, {}
+        if point_times is not None:
+            time_offset, found = eagle_photos.camera_clock(frames, calibration, trajectory, points, point_times,
+                                                           output_dir / 'images', log=log)
+        report['camera_clock_ms'] = {camera: round(1000 * offset) for camera, offset in time_offset.items()}
+        report['camera_clock_found'] = found
+        lap('clock')
+    views, view_times = build_views(frames, calibration, trajectory, output_dir / 'images', time_offset, stride)
+    extra = {}
+    if point_times is not None and views:
+        log('Comparing the photos')
+        gains, covered = eagle_photos.compare_photos(views, view_times, points, point_times)
+        extra = dict(view_ranks=eagle_photos.steadiness(trajectory, view_times), time_scale=PHOTO_TIME_SCALE_S, view_covered=covered,
+                     photometric={_photo_key(view[0]): {'log_gain': gain.tolist()} for view, gain in zip(views, gains)})
+        in_use = ~covered.all(axis=0)
+        report['photo_area_covered'] = round(float(covered[:, in_use].mean()), 3) if in_use.any() else 1.0
+        lap('compare')
+    log('Colouring the points')
     rgb = colorize_views(points, views, output_dir, point_times=point_times, view_times=view_times,
-                         time_window=window if point_times is not None else 0.0)
+                         time_window=window if point_times is not None else 0.0, **extra)
     if rgb is None:
         raise RuntimeError('GPU colorizer failed')
     lap('colorize')

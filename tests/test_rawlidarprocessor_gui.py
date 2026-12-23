@@ -377,8 +377,9 @@ def test_batch_cancel_in_the_window(window, tmp_path, fake_child, app):
 def test_capture_fraction():
     assert gui.capture_fraction('queued', '', None) == 0
     assert gui.capture_fraction('running', 'slam', None) == 0
-    assert gui.capture_fraction('running', 'color', None) == pytest.approx(0.45)
-    assert gui.capture_fraction('running', 'export', 0.5) == pytest.approx(0.9)
+    assert sum(gui.STAGE_WEIGHTS.values()) == pytest.approx(1)
+    assert gui.capture_fraction('running', 'color', None) == pytest.approx(gui.STAGE_WEIGHTS['slam'])
+    assert gui.capture_fraction('running', 'export', 0.5) == pytest.approx(1 - gui.STAGE_WEIGHTS['export'] / 2)
     assert gui.capture_fraction('failed', 'color', None) == 1
 
 

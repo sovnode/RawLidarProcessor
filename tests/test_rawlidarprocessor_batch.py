@@ -3,8 +3,10 @@
 The heavy work is replaced by a small fake child that speaks the real parent/child protocol,
 so the process handling, stage gates and kill-on-cancel are exercised for real.
 """
+import copy
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -12,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from raven_app import eagle_cameras
 from rawlidarprocessor import __main__ as cli, batch, pipeline, settings as settings_module
 
 FAKE_CHILD = r'''
@@ -254,6 +257,25 @@ def test_one_at_a_time_never_overlaps(tmp_path, fake_child):
     assert names_in_order == sorted(names_in_order)
 
 
+def test_long_captures_wait_until_there_is_memory(tmp_path, fake_child, monkeypatch):
+    assert batch.peak_memory_gb(tmp_path) == batch.CAPTURE_BASE_GB
+    captures = [make_capture(tmp_path / 'c', name) for name in ('1_long', '2_long', '3_short', '4_short', '5_short')]
+    (captures[0] / 'LIDAR_1.bag').write_bytes(bytes(5_000_000))
+    assert abs(batch.peak_memory_gb(captures[0]) - batch.CAPTURE_BASE_GB - 0.005 * batch.CAPTURE_GB_PER_GB) < 1e-9
+    monkeypatch.setattr(batch, 'peak_memory_gb', lambda folder: 7.4 if 'long' in Path(folder).name else 4.2)
+    report = batch.run_batch(captures, tmp_path / 'out', settings(), plan=batch.plan_for(5, 2, cores=8, memory_gb=16))
+    assert report['plan']['jobs'] == 2 and report['counts']['ok'] == 5
+    active, together = set(), set()
+    for _, name, kind, stage, *_ in (line.split() for line in fake_child.read_text().splitlines()):
+        if (kind, stage) == ('end', 'export'):
+            active.discard(name)
+        else:
+            active.add(name)
+        together.add(frozenset(active))
+    assert not any(len(names) > 1 and any('long' in name for name in names) for names in together)
+    assert any(len(names) == 2 for names in together)                   # the short ones do run side by side
+
+
 def test_same_name_twice_is_refused(tmp_path, fake_child):
     first = make_capture(tmp_path / 'x', 'scan')
     second = make_capture(tmp_path / 'y', 'scan')
@@ -338,11 +360,16 @@ def test_command_line_single_capture_runs_in_process(tmp_path, monkeypatch, caps
     def fake_run(capture_dir, output_dir, settings, progress=None, cancel=None, gate=None):
         seen['capture'] = capture_dir
         progress('slam', None, 'Reading the LiDAR bag')
+        for percent in range(0, 101, 5):
+            progress('export', percent / 100, 'Smoothing' if percent < 50 else 'only.e57: Writing')
         return {'capture': 'only', 'outputs': []}
     monkeypatch.setattr(pipeline, 'run', fake_run)
     assert cli.main([str(capture), str(tmp_path / 'out')]) == 0
     assert seen['capture'] == str(capture)
-    assert '[Building the map (SLAM)] Reading the LiDAR bag' in capsys.readouterr().out
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[:3] == ['[Building the map (SLAM)] Reading the LiDAR bag', '[Writing point clouds] Smoothing',
+                           '[Writing point clouds] only.e57: Writing']                       # each step, once
+    assert not printed[3].startswith('[')
 
 
 def test_command_line_bad_jobs(tmp_path, monkeypatch):
@@ -406,3 +433,73 @@ def test_split_bags_are_read_in_recording_order(tmp_path):
         (tmp_path / f'{name}.bag').write_bytes(b'')
     capture = pipeline.find_capture(tmp_path)
     assert [p.stem.rsplit('_', 1)[1] for p in capture.image_bags] == ['0', '1', '2', '10']
+
+
+def test_a_run_that_cannot_fit_stops_early(tmp_path, monkeypatch):
+    capture = make_capture(tmp_path, 'scan')
+    (capture / 'LIDAR_0.bag').write_bytes(bytes(33_000))    # 1,000 points or more
+    (capture / 'IMAGE_0.bag').write_bytes(bytes(5_000))
+    out, settings = tmp_path / 'out', copy.deepcopy(settings_module.DEFAULTS)
+    # camera frames + points x (map, coloured cloud, e57 with normals, rcs)
+    needed = 5_000 + 1_000 * (32 + 15 + 39 + 12)
+    free, points = {}, {}
+    monkeypatch.setattr(pipeline, 'tool', lambda name: Path(name))
+    monkeypatch.setattr(pipeline.shutil, 'disk_usage', lambda path: type('Usage', (), {'free': free['bytes']}))
+
+    def slam(capture, work, *_):
+        (work / 'slam' / 'pcd').mkdir(parents=True, exist_ok=True)
+        (work / 'slam' / 'pcd' / 'all_raw_points.pcd').write_bytes(bytes(32 * points['map']))
+        free['bytes'] -= 32 * points['map']
+        return work / 'slam', 1.0
+    monkeypatch.setattr(pipeline, '_slam', slam)
+
+    def outcome(room, in_map=1_000, **changes):
+        """How far a run gets with this much room."""
+        shutil.rmtree(out / 'scan.work', ignore_errors=True)
+        free['bytes'], points['map'], stages = room, in_map, []
+        monkeypatch.setattr(eagle_cameras, 'colorize', lambda *_, **__: 1 / 0)     # far enough
+        try:
+            pipeline.run(capture, out, dict(settings, **changes), progress=lambda stage, *_: stages.append(stage))
+        except pipeline.PipelineError as error:
+            assert str(error).startswith('Not enough free disk space in the output folder: scan needs at least')
+        except ZeroDivisionError:
+            return 'colours'
+        return 'map' if stages else 'nothing'
+
+    assert outcome(needed - 1) == 'nothing' and outcome(needed) == 'colours'
+    # the recording only tells the least; the map tells how many points there are
+    assert outcome(needed, in_map=1_001) == 'map' and outcome(needed + 98, in_map=1_001) == 'colours'
+    (out / 'scan.e57').write_bytes(b'x')                    # an earlier result is overwritten: its room counts
+    assert outcome(needed - 1) == 'colours'
+    (out / 'scan.e57').unlink()
+    # cleaning up keeps one more copy of the cloud
+    assert outcome(needed + 14_999, noise_filter='light') == 'nothing' and outcome(needed + 15_000, noise_filter='light') == 'colours'
+    # thinned files can be tiny: only what is certain counts
+    assert outcome(5_000 + 47_000, thin_spacing_cm=2.0) == 'colours' and outcome(5_000 + 46_999, thin_spacing_cm=2.0) == 'nothing'
+
+
+@pytest.mark.parametrize('ending', ['error', 'cancel'])
+def test_a_half_written_file_is_not_left_behind(tmp_path, monkeypatch, ending):
+    settings = copy.deepcopy(settings_module.DEFAULTS)
+    settings['formats'] = dict(settings['formats'], las=True)
+    for ext in ('e57', 'rcs', 'las'):
+        (tmp_path / f'scan.{ext}').write_bytes(b'earlier run')
+        os.utime(tmp_path / f'scan.{ext}', (1_000_000_000, 1_000_000_000))
+    monkeypatch.setattr(pipeline, 'tool', lambda name: Path(name))
+
+    def fails_in_the_second_file(command, log_path, cancel, on_line):
+        (tmp_path / 'scan.e57').write_bytes(b'complete')
+        on_line('RESULT ' + json.dumps({'output_format': 'e57'}))
+        (tmp_path / 'scan.rcs').write_bytes(b'only half')
+        if ending == 'cancel':
+            raise pipeline.Cancelled()
+        on_line('ERROR: No space left on device')
+        return 1
+    monkeypatch.setattr(pipeline, '_run', fails_in_the_second_file)
+    with pytest.raises(pipeline.Cancelled if ending == 'cancel' else pipeline.PipelineError) as error:
+        pipeline.export(tmp_path / 'cloud.ply', tmp_path, 'scan', settings)
+    if ending == 'error':
+        assert str(error.value) == 'No space left on device'
+    assert (tmp_path / 'scan.e57').read_bytes() == b'complete'
+    assert not (tmp_path / 'scan.rcs').exists()
+    assert (tmp_path / 'scan.las').read_bytes() == b'earlier run'

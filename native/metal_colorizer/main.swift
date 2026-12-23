@@ -1,5 +1,5 @@
 // Metal compute colorizer for Apple Silicon.
-// Reads the same RVC1..6 / RVT1..6 job files as native/vulkan_colorizer and writes the
+// Reads the same RVC1..6 / RVT1..6 / RVS1..6 job files as native/vulkan_colorizer and writes the
 // same RGBA8 output, so raven_app/vulkan_engine.py can drive either backend.
 // The three kernels are line-for-line ports of the GLSL compute shaders.
 //
@@ -29,11 +29,12 @@ struct Camera {
     uint num_points;     // exclusive end index of this dispatch
     float time_window;
     float4 log_gain;
-    float4 vignette;
-    float4 ppisp_h[3];
+    float4 vignette;     // w: seconds over which a photo loses rank (RVS jobs)
+    float4 ppisp_h[3];   // [1].w: rank of this photo, [2].w: 1 = rules for a moving scanner (RVS jobs)
     float4 grid[36];
     uint first_point;
     uint pad0; uint pad1; uint pad2;
+    uint covered[24];    // RVS jobs: 32 x 24 cells over the photo, a word per row; bit set = something is in front of the scene
 };
 
 struct Resolve { uint num_points; float outlier_threshold; };
@@ -93,6 +94,12 @@ kernel void zbuf(constant Camera &cam [[buffer(0)]],
     int vg = clamp(int(floor(p.v / cam.zscale.y)), 0, cam.zsize.y - 1);
     uint depth_fixed = uint(clamp(p.d * 1000.0f, 0.0f, 4294967000.0f));
     atomic_fetch_min_explicit(&depth_grid[vg * cam.zsize.x + ug], depth_fixed, memory_order_relaxed);
+}
+
+static inline bool is_covered(constant Camera &cam, float u, float v) {
+    int column = clamp(int(u * 32.0f / (cam.zscale.x * float(cam.zsize.x))), 0, 31);
+    int row = clamp(int(v * 24.0f / (cam.zscale.y * float(cam.zsize.y))), 0, 23);
+    return ((cam.covered[row] >> uint(column)) & 1u) != 0u;
 }
 
 static inline float3 srgb_to_linear(float3 c) {
@@ -163,26 +170,49 @@ kernel void colorize(constant Camera &cam [[buffer(0)]],
 
     int ug = clamp(int(floor(u / cam.zscale.x)), 0, cam.zsize.x - 1);
     int vg = clamp(int(floor(v / cam.zscale.y)), 0, cam.zsize.y - 1);
+    bool moving = cam.ppisp_h[2].w > 0.5f;
+    const float empty = 1e9f;
+    float cell[9];
     uint nearest = 0xffffffffu;
     for (int dy = -1; dy <= 1; ++dy) {
-        int ny = vg + dy;
-        if (ny < 0 || ny >= cam.zsize.y) continue;
         for (int dx = -1; dx <= 1; ++dx) {
-            int nx = ug + dx;
-            if (nx < 0 || nx >= cam.zsize.x) continue;
-            uint candidate = depth_grid[ny * cam.zsize.x + nx];
+            int nx = ug + dx, ny = vg + dy;
+            uint candidate = 0xffffffffu;
+            if (nx >= 0 && nx < cam.zsize.x && ny >= 0 && ny < cam.zsize.y) candidate = depth_grid[ny * cam.zsize.x + nx];
+            cell[(dy + 1) * 3 + dx + 1] = candidate == 0xffffffffu ? empty : float(candidate) / 1000.0f;
             if (candidate < nearest) nearest = candidate;
         }
     }
     if (nearest == 0xffffffffu) return;
     float nearest_d = float(nearest) / 1000.0f;
     float tolerance = max(0.03f, 0.01f * nearest_d);
-    if (d > nearest_d + tolerance) return;
+    float rank = 1.0f;
+    // A sloping surface puts nearer points in the cells beside it, so the test above calls it hidden.
+    // Second chance ("moving scanner" jobs): follow the slope. The gentler side is taken, so a step at an
+    // edge does not count as a slope. Such a view ranks below every clear one and is used only without them.
+    if (d > nearest_d + tolerance) {
+        if (!moving) return;
+        float centre = cell[4];
+        float across = min(fabs(centre - cell[3]), fabs(cell[5] - centre));
+        float down = min(fabs(centre - cell[1]), fabs(cell[7] - centre));
+        float slope = (across < 1e8f ? across : 0.0f) + (down < 1e8f ? down : 0.0f);
+        float allowed = max(0.03f, 0.01f * min(centre, d)) + slope;
+        if (d > centre + allowed || nearest_d < centre - allowed - slope) return;
+        rank = 1e-12f;
+    }
 
     float norm_r = p.r_px / cam.max_radius;
     float angle_weight = 1.0f - 0.5f * norm_r * norm_r;
     float dist_weight = pow(max(d, 0.5f), 1.5f);
     float score = angle_weight / dist_weight;
+    if (moving) {
+        // Something was in front of the scene there, such as the person with the scanner: the last resort.
+        if (is_covered(cam, u, v)) rank = 1e-17f;
+        // The laser saw this spot when it was scanned, so a photo from that moment sees it too: nobody
+        // has walked in between. Steady photos (no motion blur) rank higher.
+        float late = (points[idx].w - cam.C_world.w) / max(cam.vignette.w, 1e-3f);
+        score *= rank * cam.ppisp_h[1].w / (1.0f + late * late);
+    }
 
     float3 cur = scores[idx].xyz;
     float min_top = min(cur.x, min(cur.y, cur.z));
@@ -190,6 +220,11 @@ kernel void colorize(constant Camera &cam [[buffer(0)]],
 
     float2 norm_uv = float2((u + 0.5f) / (cam.zscale.x * float(cam.zsize.x)), (v + 0.5f) / (cam.zscale.y * float(cam.zsize.y)));
     float3 rgb = image.sample(linear_sampler, norm_uv).rgb;
+    float brightest = max(rgb.r, max(rgb.g, rgb.b)), darkest = min(rgb.r, min(rgb.g, rgb.b));
+    if (moving && (brightest >= 0.98f || (brightest >= 0.9f && darkest <= 0.012f))) {  // overexposed or glare: the true colour is lost
+        score *= 1e-5f;
+        if (score <= min_top) return;
+    }
 
     bool apply_base = cam.log_gain.w > 0.5f;
     bool apply_advanced = cam.ppisp_h[0].w > 0.5f;
@@ -201,7 +236,8 @@ kernel void colorize(constant Camera &cam [[buffer(0)]],
             float r4 = r2 * r2;
             float r6 = r4 * r2;
             float vignette_log = cam.vignette.x * r2 + cam.vignette.y * r4 + cam.vignette.z * r6;
-            float3 correction = clamp(cam.log_gain.xyz + float3(vignette_log), float3(-0.693147181f), float3(0.693147181f));
+            float limit = moving ? 1.6f : 0.693147181f;  // self-exposing cameras differ by more than a factor of two
+            float3 correction = clamp(cam.log_gain.xyz + float3(vignette_log), float3(-limit), float3(limit));
             lin *= exp(-correction);
         }
         if (apply_advanced) {
@@ -247,6 +283,8 @@ kernel void resolve(constant Resolve &params [[buffer(0)]],
     float3 s = scores[idx].xyz;
     uint3 c_raw = colors[idx].xyz;
     float threshold = params.outlier_threshold;
+    // second-chance and overexposed views count only when there is nothing better
+    s = select(s, float3(0.0f), s < float3(1e-4f * max(s.x, max(s.y, s.z))));
     int valid = (s.x > 0.0f ? 1 : 0) + (s.y > 0.0f ? 1 : 0) + (s.z > 0.0f ? 1 : 0);
     if (valid == 0) { final_colors[idx] = pack_rgb(float3(180.0f)); return; }
     if (valid == 1) {
@@ -261,7 +299,7 @@ kernel void resolve(constant Resolve &params [[buffer(0)]],
         else if (s.x > 0.0f && s.z > 0.0f) { c1 = unpack_rgb(c_raw.x); w1 = s.x; c2 = unpack_rgb(c_raw.z); w2 = s.z; }
         else { c1 = unpack_rgb(c_raw.y); w1 = s.y; c2 = unpack_rgb(c_raw.z); w2 = s.z; }
         if (distance(c1, c2) >= threshold) { final_colors[idx] = pack_rgb(w1 >= w2 ? c1 : c2); return; }
-        final_colors[idx] = pack_rgb((w1 * c1 + w2 * c2) / max(w1 + w2, 1e-6f));
+        final_colors[idx] = pack_rgb((w1 * c1 + w2 * c2) / (w1 + w2));  // both are > 0, but can be as small as 1e-17
         return;
     }
     float3 c1 = unpack_rgb(c_raw.x), c2 = unpack_rgb(c_raw.y), c3 = unpack_rgb(c_raw.z);
@@ -290,6 +328,8 @@ struct ViewSpec {
     var values = [Float](repeating: 0, count: 24)
     var time: Float = 0
     var window: Float = 0
+    var moving: [Float] = [1, 0]  // rank of this photo, seconds over which it loses rank
+    var covered = [UInt32](repeating: 0, count: 24)
     var photometric = [Float](repeating: 0, count: 6)
     var ppispH: [Float] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
     var grid = [Float](repeating: 0, count: 108)
@@ -366,7 +406,8 @@ func run() throws -> Int32 {
     try reader.need(4)
     var magic = [UInt8](reader.data.subdata(in: 0..<4)); reader.offset = 4
     let n = Int(try reader.u32()), viewCount = Int(try reader.u32())
-    let timed = magic[0] == 0x52 && magic[1] == 0x56 && magic[2] == 0x54  // "RVT"
+    let moving = magic[0] == 0x52 && magic[1] == 0x56 && magic[2] == 0x53  // "RVS": RVT with a moving scanner
+    let timed = moving || (magic[0] == 0x52 && magic[1] == 0x56 && magic[2] == 0x54)  // "RVT"
     if timed { magic[2] = 0x43 }
     let tag = String(bytes: magic, encoding: .ascii) ?? ""
     guard ["RVC1", "RVC2", "RVC3", "RVC4", "RVC5", "RVC6"].contains(tag), n > 0, viewCount > 0, viewCount <= 1_000_000 else {
@@ -396,6 +437,11 @@ func run() throws -> Int32 {
             let gate = try reader.floats(2)
             guard gate[0].isFinite, gate[1].isFinite, gate[1] >= 0 else { throw JobError("Invalid view time gate") }
             views[i].time = gate[0]; views[i].window = gate[1]
+            if moving {
+                views[i].moving = try reader.floats(2)
+                guard views[i].moving.allSatisfy({ $0.isFinite && $0 > 0 }) else { throw JobError("Invalid view rank") }
+                for row in 0..<24 { views[i].covered[row] = try reader.u32() }
+            }
         }
         if masked { views[i].mask = try reader.string() }
         if photometric {
@@ -470,7 +516,7 @@ func run() throws -> Int32 {
     }
 
     let inFlight = DispatchSemaphore(value: 3)
-    let cameraLength = 832
+    let cameraLength = 928
     var evaluated = 0
     for i in 0..<viewCount {
         schedule(upTo: i + lookahead)
@@ -509,12 +555,14 @@ func run() throws -> Int32 {
             f[40] = spec.photometric[0]; f[41] = spec.photometric[1]; f[42] = spec.photometric[2]
             f[43] = (photometric && spec.photometric.contains(where: { $0 != 0 })) ? 1 : 0
             f[44] = spec.photometric[3]; f[45] = spec.photometric[4]; f[46] = spec.photometric[5]
+            if moving { f[47] = spec.moving[1]; f[55] = spec.moving[0]; f[59] = 1 }
             if advanced {
                 for row in 0..<3 { for col in 0..<3 { f[48 + row * 4 + col] = spec.ppispH[row * 3 + col] } }
                 f[51] = 1
                 for node in 0..<36 { for ch in 0..<3 { f[60 + node * 4 + ch] = spec.grid[node * 3 + ch] } }
             }
             raw.storeBytes(of: UInt32(first), toByteOffset: 816, as: UInt32.self)
+            for row in 0..<24 { raw.storeBytes(of: spec.covered[row], toByteOffset: 832 + row * 4, as: UInt32.self) }
 
             inFlight.wait()
             guard let commands = queue.makeCommandBuffer(), let blit = commands.makeBlitCommandEncoder() else { throw JobError("No command buffer") }

@@ -79,7 +79,8 @@ Built and run this way on 2026-12-16 (Windows 11, Visual Studio 2026 Community, 
   vcpkg (`vulkan-headers`), makes `build\vulkan-import\vulkan-1.lib` from the GPU driver's
   `System32\vulkan-1.dll` with `dumpbin` and `lib`, and configures with
   `-DRAVEN_VULKAN_PREBUILT_SHADERS=ON`, which uses the committed `shaders\*.spv` instead of glslc.
-  When a shader's `.comp` changes, recompile its `.spv` on a PC with the SDK and commit both.
+  When a shader's `.comp` changes, recompile its `.spv` and commit both: on a PC with the SDK with
+  `tools\compile_shaders.ps1`, or on a Mac with `tools/compile_shaders.py`, which needs only PyQt6.
 - **Eigen is pinned to 3.4.1** with the overlay port in `tools\vcpkg-overlays\eigen3` (vcpkg now
   ships Eigen 5, which breaks PCL 1.15 and the legacy Sophus, as on the Mac).
 - **CMake:** with none on `PATH`, the script uses the one that ships with Visual Studio.
@@ -137,19 +138,19 @@ The steps, in order, with what each prints:
    + `pytest` (the two widget packages are what the desktop window needs; without them
    `lidarcamera360.py gui` stops with `No module named 'qfluentwidgets'`). Prints
    `Python packages installed into C:\src\RawLidarProcessor\.venv\Scripts\python.exe`.
-5. `=== Native build: fastlivo2 and vulkan_colorizer (Visual Studio 17 2022)`: CMake
+5. `=== Native build: fastlivo2, cloud_refine and vulkan_colorizer (Visual Studio 17 2022)`: CMake
    configure (`-DRAVEN_BUILD_VULKAN=ON -DRAVEN_BUILD_MOLA=OFF`, vcpkg toolchain), then MSBuild.
    While configuring, `native/prepare_sources.py` writes the adapted FAST-LIVO2 sources into
    `build\native\port\`. Expect MSBuild warnings. The step ends without `error` lines and the
-   script checks that `build\native\Release\fastlivo2.exe` and
-   `build\native\vulkan_colorizer\Release\vulkan_colorizer.exe` exist.
+   script checks that `build\native\Release\fastlivo2.exe`, `build\native\Release\cloud_refine.exe`
+   and `build\native\vulkan_colorizer\Release\vulkan_colorizer.exe` exist.
    If `build\native` was configured with another generator or from another folder (for example a
    copied Mac build), the script deletes it and configures again (it holds generated files only).
 6. `=== rcs_export (Ray2RCS engine, .NET, self-contained)`: runs `tools/build_rcs_export.py`.
    That clones `https://github.com/sovnode/Ray2RCS` at commit `442da712...` (v1.2.1) into
    `build\deps-src\Ray2RCS` and publishes `win-x64`. It ends with
    `rcs_export (Ray2RCS engine 1.2.1) -> C:\src\RawLidarProcessor\build\native\rcs_export.exe`.
-7. `=== Copying the tools and their DLLs into bin/`: copies the three programs and their DLLs
+7. `=== Copying the tools and their DLLs into bin/`: copies the four programs and their DLLs
    (vcpkg's `installed\x64-windows\bin\*.dll`) into `bin\`, and the colorizer shaders into
    `bin\shaders\`. Prints how many files `bin\` holds.
 8. `=== Smoke test`: see the next section.
@@ -166,6 +167,9 @@ Expected (paths shortened, device name varies):
 [ OK ] fastlivo2 (SLAM engine)
        ...\bin\fastlivo2.exe --version
        > fastlivo2 native 0.4.0
+[ OK ] cloud_refine (clean-up)
+       ...\bin\cloud_refine.exe --version
+       > cloud_refine 1.0
 [ OK ] vulkan_colorizer (GPU colour)
        ...\bin\vulkan_colorizer.exe --probe
        > Vulkan device: <your GPU>
@@ -184,7 +188,7 @@ Expected (paths shortened, device name varies):
 [ OK ] lidarcamera360 doctor
        > { ... "vulkan_colorizer": { ..., "ready": true, ... }, "native_exit_code": 0, ... }
 
-Smoke test: all 7 checks passed. Tools are in C:\src\RawLidarProcessor\bin
+Smoke test: all 8 checks passed. Tools are in C:\src\RawLidarProcessor\bin
 ```
 
 In the doctor output `"spirula_ready": false` is normal, because RawLidarProcessor does not
@@ -210,7 +214,12 @@ Expected console lines, in order (the labels come from `pipeline.STAGE_LABELS`):
 [Building the map (SLAM)] Reading the LiDAR bag
 [Building the map (SLAM)] Map built
 [Colouring from the cameras] Extracting camera frames
-[Colouring from the cameras] 89% of points coloured
+[Colouring from the cameras] Checking the camera clocks
+[Colouring from the cameras] front camera: photos taken 116 ms after their time stamp (...)
+   (one line per camera)
+[Colouring from the cameras] Comparing the photos
+[Colouring from the cameras] Colouring the points
+[Colouring from the cameras] 100% of points coloured
 [Writing point clouds] Analysing the cloud
 ...
 [Writing point clouds] Done
@@ -229,22 +238,25 @@ Results in `D:\scans\out`:
 | `CAPTURE.work\` | `slam\` (map, trajectory, `scan_ranges.csv`), `images\` (camera frames), `colored.ply`, `slam.log`, `export.log`, `report.json` (kept by default for fast re-export) |
 
 What the report should contain, with the numbers the same capture gave on the Mac
-(a 3-minute scan, Apple M1 Pro) for comparison:
+(a 3-minute scan, an 8-core Mac) for comparison:
 
 | Key | Meaning | Mac reference |
 |---|---|---|
-| `slam_seconds` | SLAM time (`null` when an earlier map in `CAPTURE.work` was reused) | 77.7 |
-| `color.points` | points in the map | 23,220,000 |
-| `color.views` | camera frames used (four cameras) | 2,420 |
+| `slam_seconds` | SLAM time (`null` when an earlier map in `CAPTURE.work` was reused) | 15.2 |
+| `color.points` | points in the map | 23,317,820 |
+| `color.views` | camera frames used (four cameras) | 2,421 |
 | `color.time_gated` | `true`: points only take colour from frames near their scan time | true |
-| `color.colored_fraction` | share of points that got a colour (uncoloured points are grey 180) | 0.89 |
-| `color.colorize_seconds` | GPU time | 27.3 |
-| `outputs[]` | one entry per format: `format`, `path`, `bytes`, `points`, `seconds` | e57 0.91 GB, rcs 0.51 GB, 23.2 M points each |
-| `total_seconds` | whole run | 140.3 |
+| `color.camera_clock_ms` | how much later than its time stamp each camera's photos were taken | front 116, right 221, back 115, left 100 |
+| `color.camera_clock_found` | `measured`, or `usual offset` (one camera frame, 91 ms) when the photos did not show it | `measured` for all four |
+| `color.photo_area_covered` | share of the photos' area that is used last: someone stands in the way there, or the laser got nothing back from there | 0.671 |
+| `color.colored_fraction` | share of points that got a colour (uncoloured points are grey 180) | 0.9998 |
+| `color.colorize_seconds` | GPU time | 26.9 |
+| `outputs[]` | one entry per format: `format`, `path`, `bytes`, `points`, `seconds` | e57 0.91 GB, rcs 0.51 GB, 23.3 M points each |
+| `total_seconds` | whole run | 91.9 |
 
-With a different capture, `points`, `views` and the times change. `colored_fraction` should
-still be well above 0.5 for a normal indoor or outdoor walk, and every `outputs[].points`
-should equal `color.points`.
+With a different capture, `points`, `views`, the camera delays and the times change.
+`colored_fraction` should still be above 0.95 for a normal indoor or outdoor walk, and every
+`outputs[].points` should equal `color.points`.
 
 **Check the colours by eye.** This is the most important Windows check (see the first untested
 item). Open `CAPTURE.e57` in a point-cloud viewer such as CloudCompare, or `CAPTURE.rcs` in
@@ -294,7 +306,7 @@ and check that progress moves through the four stages, that Cancel stops a run, 
 | `dotnet publish` errors about `/Users/...` paths, or `NETSDK1047` | Leftover `native\rcs_export\obj` from a Mac. The script removes it when it sees Mac paths. Otherwise delete `native\rcs_export\obj` and `native\rcs_export\bin` yourself. |
 | `[FAIL] fastlivo2` with no output, exit code `-1073741515` (0xC0000135) | A DLL is missing next to `bin\fastlivo2.exe`. Run the script again (it copies vcpkg's DLLs). If `vcomp140.dll` or `msvcp140.dll` is missing, install the "Microsoft Visual C++ Redistributable x64" (`winget install --id Microsoft.VCRedist.2015+.x64 -e`). |
 | `[FAIL] vulkan_colorizer` (`vkCreateInstance` or no device) | No Vulkan-capable GPU driver (common in VMs and remote sessions). Update the GPU driver, or run on a PC with a real GPU. |
-| `[FAIL] vulkan_colorizer`, message about `shaders\*.spv` | The shaders are compiled by the CMake build into `build\native\vulkan_colorizer\shaders\` and copied next to the program. Rebuild. `tools\compile_shaders.ps1` (upstream) can recompile the `.spv` files in the source tree by hand. |
+| `[FAIL] vulkan_colorizer`, message about `shaders\*.spv` | The shaders are compiled by the CMake build into `build\native\vulkan_colorizer\shaders\` and copied next to the program. Rebuild. `tools\compile_shaders.ps1` (on a Mac `tools/compile_shaders.py`) recompiles the `.spv` files in the source tree. |
 | `fastlivo2.exe is not built. See docs/BUILD-WINDOWS.md` when processing | `bin\fastlivo2.exe` is missing. Run the build script, which copies it there. |
 | `SLAM failed. Details: ...\slam.log` | Read `slam.log`. If it says `Native engine missing`, see the line above. Python tracebacks there come from `lidarcamera360.py --headless slam`. |
 | `GPU colorizer failed` | Run `bin\vulkan_colorizer.exe --probe`. Then look in `CAPTURE.work` for the colorizer's own output: run the same capture from a terminal to see it. |

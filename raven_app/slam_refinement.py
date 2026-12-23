@@ -144,8 +144,18 @@ def accept_refinement(quality, closure_improved):
     return bool(closure_improved and quality.get('normals_consistent', False) and not_worse)
 
 
-def refine(slam_dir: Path, output: Path, log=print):
-    """Return a report; accepted outputs include both cloud and trajectory paths."""
+def no_drift(drift, min_doubled):
+    """Whether a doubled_surfaces() measurement is under the share that calls for a correction."""
+    return min_doubled is not None and (drift['share_over_6cm'] is None or drift['share_over_6cm'] < min_doubled)
+
+
+def refine(slam_dir: Path, output: Path, log=print, min_doubled=None):
+    """Return a report; accepted outputs include both cloud and trajectory paths.
+
+    min_doubled: stop with status 'no_drift' when fewer than this share of the revisited surfaces is doubled by
+    over 6 cm (or nothing was revisited). The caller would not use a correction then, and finding one takes
+    minutes; measuring the drift takes seconds.
+    """
     slam_dir, output = Path(slam_dir).resolve(), Path(output).resolve()
     if output == slam_dir or slam_dir in output.parents:
         raise ValueError('Refinement output must be separate from raw SLAM')
@@ -158,7 +168,12 @@ def refine(slam_dir: Path, output: Path, log=print):
     report_path = output/'refinement_report.json'
     if report_path.exists():
         cached = json.loads(report_path.read_text(encoding='utf-8'))
-        if cached.get('source_signature') == signature and cached.get('status') in {
+        if cached.get('source_signature') == signature and cached.get('status') == 'no_drift':
+            if no_drift(cached['validation']['doubled_surfaces'], min_doubled):
+                log('Reusing the drift measurement: no drift to correct.')
+                return cached
+            shutil.rmtree(output)  # holds only this report; now the whole refinement is wanted
+        elif cached.get('source_signature') == signature and cached.get('status') in {
                 'no_supported_revisits', 'accepted', 'rejected_geometry'}:
             if cached['status'] != 'accepted':
                 log(f"Reusing SLAM revisit audit: {cached['status']}.")
@@ -176,7 +191,8 @@ def refine(slam_dir: Path, output: Path, log=print):
             if cached.get('output_signature') == source_signature(generated):
                 log('Reusing validated global SLAM refinement.')
                 return cached
-        raise FileExistsError('Existing refinement differs or is incomplete; choose a fresh output directory')
+        if output.exists():
+            raise FileExistsError('Existing refinement differs or is incomplete; choose a fresh output directory')
     if output.exists():
         raise FileExistsError('Refinement output already exists')
     pcd = geo.read_pcd(paths['pcd'])
@@ -199,6 +215,16 @@ def refine(slam_dir: Path, output: Path, log=print):
     if len(jumps):
         log(f'SLAM pose jumps found at {", ".join(f"{t-trajectory.times[0]:.1f}" for t in jumps)} s.')
     nodes = geo.build_nodes(pcd, scans, trajectory, window_seconds=10., voxel_m=.08, maximum=40000, breaks=jumps)
+    if min_doubled is not None:
+        drift = doubled_surfaces(nodes)
+        log(f"Doubled surfaces over 6 cm: {drift['share_over_6cm']} in {drift['plane_pairs']} comparisons.")
+        if no_drift(drift, min_doubled):
+            report = {'version': VERSION, 'source_signature': signature, 'status': 'no_drift', 'accepted_loops': 0,
+                      'pose_jumps_s': [float(t-trajectory.times[0]) for t in jumps],
+                      'validation': {'doubled_surfaces': drift}}
+            output.mkdir(parents=True)
+            report_path.write_text(json.dumps(report, indent=2), encoding='utf-8')
+            return report
     max_loops = int(PARAMETERS.get('max_loops_per_node', 8))
     selected, skipped, selection = geo.select_loop_pairs(nodes, max_neighbors=max_loops)
     loops, evidence, rejected = [], [], []

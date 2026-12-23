@@ -72,13 +72,14 @@ def main():
   if(pcd_save_en) fout_lidar_pos.open(native::output_root + "Log/pcd/lidar_poses.txt");
   if(img_save_en) fout_visual_pos.open(native::output_root + "Log/image/image_poses.txt");
   if(scan_provenance_en) native::open_scan_provenance(native::output_root + "scan_ranges.csv");
+  // without images the map goes to disk scan by scan, see native::MapFile
+  if(pcd_save_en && pcd_save_type == 0 && !img_en) native::map_file.open(native::output_root + "pcd/all_raw_points.pcd");
 ''')
             s = replace_once(
                 s,
                 '*pcl_wait_save_intensity += *pcl_w_wait_pub;',
-                '''const size_t scan_provenance_start = pcl_wait_save_intensity->size();
-          const size_t scan_provenance_count = pcl_w_wait_pub->size();
-          *pcl_wait_save_intensity += *pcl_w_wait_pub;
+                '''const size_t scan_provenance_count = pcl_w_wait_pub->size();
+          const size_t scan_provenance_start = native::map_file.append(*pcl_w_wait_pub);
           if (scan_provenance_en)
           {
             if (LidarMeasures.lio_vio_flg != LIO && LidarMeasures.lio_vio_flg != LO)
@@ -88,10 +89,15 @@ def main():
           }''')
             s = replace_once(
                 s,
-                '\n}\n\nvoid LIVMapper::run() \n{',
-                '\n  if (scan_provenance_en)\n'
-                '    native::finish_scan_provenance(pcl_wait_save_intensity->size());\n'
-                '}\n\nvoid LIVMapper::run() \n{')
+                'void LIVMapper::savePCD() \n{\n',
+                'void LIVMapper::savePCD() \n{\n'
+                '  if (pcd_save_type == 0 && !img_en)  // the points are on disk already\n'
+                '  {\n'
+                '    std::cout << "[FAST-LIVO2] savePCD() invoked! Points to save: " << native::map_file.points() << std::endl;\n'
+                '    native::map_file.finish();\n'
+                '    if (scan_provenance_en) native::finish_scan_provenance(native::map_file.points());\n'
+                '    return;\n'
+                '  }\n')
             s = s.replace('if (!vk::camera_loader::loadFromRosNs("laserMapping", vio_manager->cam))', 'if (!native::load_camera(vio_manager->cam))')
         if f.name == 'LIVMapper.h':
             s = replace_once(

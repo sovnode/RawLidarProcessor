@@ -58,6 +58,61 @@ inline void finish_scan_provenance(std::uint64_t expected_points) {
   scan_provenance_file.close();
   if (scan_provenance_file.fail()) throw std::runtime_error("failed to close scan provenance sidecar");
 }
+/// The map goes to disk scan by scan: a ten-minute walk holds 100 million points, 5 to 10 GB in memory.
+/// Until the map is complete the file has the ending .part. Same content as pcl::PCDWriter::writeBinary.
+class MapFile {
+public:
+  ~MapFile() {  // a run that failed leaves nothing behind
+    if(!file.is_open()) return;
+    file.close();
+    std::error_code ignored;
+    std::filesystem::remove(path+".part",ignored);
+  }
+  void open(const std::string& name) {
+    path=name;
+    file.open(path+".part",std::ios::out|std::ios::binary|std::ios::trunc);
+    if(!file) throw std::runtime_error("cannot create the map file: "+path+".part");
+    write_header();
+  }
+  /// Adds the points of one scan; returns how many points came before them.
+  std::uint64_t append(const pcl::PointCloud<pcl::PointXYZINormal>& cloud) {
+    if(!file.is_open()) throw std::runtime_error("the map file is not open");
+    block.resize(cloud.size());
+    for(std::size_t i=0;i<cloud.size();++i){
+      const auto& p=cloud[i];
+      block[i]={p.x,p.y,p.z,p.normal_x,p.normal_y,p.normal_z,p.intensity,p.curvature};
+    }
+    file.write(reinterpret_cast<const char*>(block.data()),static_cast<std::streamsize>(block.size()*sizeof(block[0])));
+    if(!file) throw std::runtime_error("cannot write the map file (disk full?): "+path+".part");
+    const auto before=count;
+    count+=cloud.size();
+    return before;
+  }
+  /// Notes the number of points at the top and gives the file its name. A map without points leaves no file.
+  void finish() {
+    if(!file.is_open()) return;
+    file.seekp(0);
+    write_header();
+    file.close();
+    if(file.fail()) throw std::runtime_error("cannot finish the map file (disk full?): "+path+".part");
+    if(count) std::filesystem::rename(path+".part",path);
+    else std::filesystem::remove(path+".part");
+  }
+  std::uint64_t points() const { return count; }
+private:
+  void write_header() {
+    // spaces after the comment keep the header the same length, however many points there will be
+    const std::string title="# .PCD v0.7 - Point Cloud Data file format", number=std::to_string(count);
+    file<<title<<std::string(2*(20-number.size()),' ')<<"\nVERSION 0.7\n"
+          "FIELDS x y z normal_x normal_y normal_z intensity curvature\nSIZE 4 4 4 4 4 4 4 4\nTYPE F F F F F F F F\n"
+          "COUNT 1 1 1 1 1 1 1 1\nWIDTH "<<number<<"\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS "<<number<<"\nDATA binary\n";
+  }
+  std::string path;
+  std::ofstream file;
+  std::uint64_t count=0;
+  std::vector<std::array<float,8>> block;
+};
+inline MapFile map_file;
 inline YAML::Node parameter(const std::string& key) {
   YAML::Node n = YAML::Clone(config);
   size_t begin=0;
