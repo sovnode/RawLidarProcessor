@@ -10,6 +10,13 @@ import numpy as np
 from raven_app.config import get_app_root
 from raven_app.subprocess_utils import hidden_window_options, run_hidden_stream
 
+#: points in one colouring job of a long scan (see colorize_scan). The program holds all of them in graphics memory,
+#: 52 bytes each: 0.8 GB, which a 4 GB card has to spare. Every Vulkan driver accepts this many in one go
+#: (65,535 groups of 256).
+SLICE_POINTS = 16_000_000
+#: seconds added on both sides of the time window when a scan is cut, for the rounding of the times to float32
+SLICE_MARGIN_S = 0.01
+
 
 def get_vulkan_bin():
     root = get_app_root()
@@ -106,7 +113,7 @@ def _view_advanced(path, photometric, images_dir):
 
 def colorize_views(points, views, work_dir, device_id=-1, masks_dir=None, images_dir=None,
                    photometric=None, point_times=None, view_times=None, time_window=0.0,
-                   view_ranks=None, time_scale=1.0, view_covered=None):
+                   view_ranks=None, time_scale=1.0, view_covered=None, origin=None, time_origin=None):
     """Return RGB8, or None on native failure so callers can run the CPU fallback.
 
     Protocol RVC1/RVC2: uint32 point/view counts, packed float4 points; each view is
@@ -126,6 +133,8 @@ def colorize_views(points, views, work_dir, device_id=-1, masks_dir=None, images
     are used when nothing better exists instead of leaving the point without colour.
     view_covered, shape (views, 24, 32), marks the cells of each photo that show something in front of
     the scene (the person with the scanner): they come last of all.
+    origin and time_origin are taken off coordinates and times before they become float32 (default: the first
+    point and the earliest scan time). Jobs that share them give the same colours, to the last bit.
     """
     timed = time_window > 0 and point_times is not None and view_times is not None
     moving = view_ranks is not None
@@ -161,10 +170,10 @@ def colorize_views(points, views, work_dir, device_id=-1, masks_dir=None, images
                          b'RVC2' if masks_dir is not None else b'RVC1')
                 if timed:
                     magic = (b'RVS' if moving else b'RVT') + magic[3:]
-                    time_origin = float(np.min(point_times))
+                    time_origin = float(np.min(point_times)) if time_origin is None else float(time_origin)
                 stream.write(struct.pack('<4sII', magic, len(points), len(views)))
                 # Shift large survey coordinates before float32 conversion.
-                origin = np.asarray(points[0], dtype=np.float64)
+                origin = np.asarray(points[0] if origin is None else origin, dtype=np.float64)
                 packed = np.zeros((len(points), 4), dtype='<f4')
                 packed[:, :3] = points - origin
                 if timed:
@@ -208,6 +217,55 @@ def colorize_views(points, views, work_dir, device_id=-1, masks_dir=None, images
     except (OSError, ValueError, RuntimeError) as exc:
         print(f'[!] Vulkan unavailable: {exc}. Falling back to CPU.')
         return None
+
+
+def time_slices(point_times, time_window, most=SLICE_POINTS):
+    """Cut a cloud that is in scan order into parts to colour one after another.
+
+    Returns [(start, end, first, last)]: points start..end take their colours from a job that holds points
+    first..last. Around each part that is twice the time window: the photos that colour it were taken within
+    the window of its points, and whatever hides a point from such a photo was scanned within the window of
+    the photo. A part covers at least two windows, however many points that is.
+    """
+    times = np.asarray(point_times, dtype=np.float64)
+    count, reach, slices, start = len(times), 2 * (time_window + SLICE_MARGIN_S), [], 0
+    while start < count:
+        first = int(np.searchsorted(times, times[start] - reach, side='left'))
+        end = count
+        if count - first > most:
+            end = int(max(np.searchsorted(times, times[first + most] - reach, side='left'),
+                          np.searchsorted(times, times[start] + 2 * time_window, side='right')))
+        last = int(np.searchsorted(times, times[end - 1] + reach, side='right'))
+        slices.append((start, end, first, last))
+        start = end
+    return slices
+
+
+def colorize_scan(points, views, work_dir, point_times, view_times, time_window, view_ranks, view_covered,
+                  most=SLICE_POINTS, log=None, **options):
+    """colorize_views for a scan of any length; same colours, to the last bit.
+
+    A photo only colours points scanned within time_window seconds of it, but colorize_views loads the whole cloud
+    into graphics memory and goes through all of it for every photo. A ten-minute walk holds 100 million
+    points, 5 GB; here such a scan is coloured in parts. The points must be in scan order.
+    """
+    slices = time_slices(point_times, time_window, most)
+    view_times = np.asarray(view_times, dtype=np.float64)
+    rgb = np.full((len(points), 3), 180, dtype=np.uint8)               # grey: no photo saw the point
+    for number, (start, end, first, last) in enumerate(slices, 1):
+        if log and len(slices) > 1:
+            log(f'Colouring the points, part {number} of {len(slices)}')
+        reach = time_window + SLICE_MARGIN_S
+        used = np.flatnonzero((view_times >= point_times[start] - reach) & (view_times <= point_times[end - 1] + reach))
+        if not len(used):
+            continue
+        part = colorize_views(points[first:last], [views[i] for i in used], work_dir, point_times=point_times[first:last],
+                              view_times=view_times[used], time_window=time_window, view_ranks=np.asarray(view_ranks)[used],
+                              view_covered=np.asarray(view_covered)[used], origin=points[0], time_origin=point_times[0], **options)
+        if part is None:
+            return None
+        rgb[start:end] = part[start - first:end - first]
+    return rgb
 
 
 def run_vulkan_colorizer(pcd_path, colmap_dir, images_dir, output_ply,

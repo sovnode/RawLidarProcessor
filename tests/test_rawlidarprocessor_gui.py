@@ -7,6 +7,8 @@ import time
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest  # noqa: E402
+from PyQt6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PyQt6.QtGui import QWheelEvent  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from rawlidarprocessor import APP_NAME, __version__, gui, pipeline, settings as settings_module  # noqa: E402
@@ -398,3 +400,36 @@ def test_batch_results_show_reasons_expanded(window, tmp_path, fake_child, app):
     for name in ('b_fail', 'c_broken'):
         assert tops[name].isExpanded() and tops[name].child(0).isFirstColumnSpanned()
     assert 'missing IMAGE_*.bag' in tops['c_broken'].child(0).text(0)
+
+
+@pytest.mark.parametrize('batch_list', [False, True])
+def test_start_stays_in_view_on_a_small_screen(window, app, batch_list):
+    w = window()
+    w.show()
+    w.queue_box.setVisible(batch_list)
+    assert wait_for(app, lambda: w.fitted)
+    app.processEvents()
+    room = w.screen().availableGeometry()
+    assert w.frameGeometry().height() <= room.height() and w.frameGeometry().bottom() <= room.bottom()
+    w.resize(w.width(), 520)                                           # a low screen, or Windows set to large text
+    app.processEvents()
+    assert w.height() == 520
+    for button in (w.start_button, w.cancel_button, w.reveal_button):
+        assert w.rect().contains(button.mapTo(w, button.rect().bottomRight()))
+    bar = w.scroll.verticalScrollBar()
+    assert bar.maximum() > 0                                           # the rest is reached by scrolling
+    bar.setValue(bar.maximum())
+    app.processEvents()
+    assert w.scroll.rect().contains(w.results_tree.mapTo(w.scroll, w.results_tree.rect().bottomRight()))
+
+
+def test_the_mouse_wheel_does_not_change_a_setting(window, app, settings_file):
+    w = window()
+    w.show()
+    app.processEvents()
+    for combo in (w.units_combo, w.noise_combo, w.smooth_combo, w.thin_combo):
+        at = QPointF(combo.rect().center())
+        app.sendEvent(combo, QWheelEvent(at, QPointF(combo.mapToGlobal(at.toPoint())), QPoint(0, 0), QPoint(0, -120),
+                                         Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+        assert combo.currentIndex() == 0
+    assert not settings_file.exists()

@@ -11,6 +11,53 @@ Rules for Windows work (set by the user on 2026-12-17):
 
 ---
 
+## 2026-12-23 · Scans of any length are coloured on a 4 GB graphics card; the window fits a laptop screen
+
+**1. Colouring in parts** (`raven_app/vulkan_engine.py`: `time_slices`, `colorize_scan`; `raven_app/eagle_cameras.py`)
+- The 9.5-minute scan (97.0 M points) stopped at the colour step with `Vulkan error -2`: out of graphics memory. The
+  colour program keeps the whole cloud there, 52 bytes a point, 5 GB for this scan.
+- A photo only colours points scanned within 6 s of it, so a scan of more than 16 M points (`SLICE_POINTS`) is now
+  coloured in parts, one job after another. Each part is loaded with the 12 s of points before and after it, and all
+  parts share one origin and one start time. The progress line says `Colouring the points, part 2 of 8`.
+- The colours are the same to the last bit: 0 of 23.3 M points differ on the 3-minute scan (2 parts) and 0 of
+  17.3 M on the 1.6-minute scan, cut into 8 parts for the test.
+- The job file and both colour programs are unchanged. Nothing has to be built again.
+
+**2. The window** (`rawlidarprocessor/gui.py`)
+- It needed 910 pixels plus the title bar. A 1080-line laptop screen at 125% has 816, so Start and Cancel were below the
+  edge. It now opens as high as the sections need, at most as high as the screen, and always entirely on it.
+- The sections are on a page that scrolls when there is no room for all of them (a batch list, large text). Show in
+  Explorer / Finder, Cancel and Start are below that page and always in view.
+- Output formats has three columns (was two), Files written may get as low as 70 pixels (was 130) and takes whatever height
+  is left. The narrower margins inside the sections are for Windows only.
+- The mouse wheel no longer changes a drop-down under the pointer; it scrolls the page.
+- No new option, so no new hover box.
+
+Files: also `tests/test_eagle_photos.py` (two tests, `long_scan`) and `tests/test_rawlidarprocessor_gui.py` (three).
+
+Measured on Windows (8 cores, 64 GB of RAM, 4 GB NVIDIA GPU):
+
+| | 3-minute scan, in one go | the same, 2 parts | 9.5-minute scan, 8 parts |
+|---|---|---|---|
+| Points in the map | 23.3 M | 23.3 M | 97.0 M |
+| Colouring the points | 142 s | 157 s | 547 s |
+| Peak graphics memory, whole card | 1.9 GB | 1.5 GB | 2.3 GB |
+| Points with a colour | 99.98% | 99.98% | 99.98% |
+
+- The points loaded twice cost time: about a tenth on a scan just over the limit.
+- 9.5-minute scan with everything on, every point kept: 220 s for the map and 1,867 s for the rest (smoothing 1,053 s), 35
+  minutes together; RayStudio took 89 on the same PC. 96,436,478 points written, peak memory 7.4 GB. The two figures
+  are from two runs: the first stopped at the colour step, the second carried on from its map.
+
+Mac test:
+1. `python -m pytest tests/test_eagle_photos.py tests/test_rawlidarprocessor_gui.py`.
+   `test_a_long_scan_gets_the_same_colours_in_parts` runs the Metal program and must not be skipped.
+2. Process the 3.3-minute and the 9.5-minute test scans again. `color.colorize_seconds` should be at most a tenth higher
+   than before, and `colored.ply` in the work folder the same file as before, byte for byte.
+3. Open the window: nothing cut off, the three format columns line up, and it looks right with a batch list and when made
+   as low as it goes.
+- [ ] Checked on the Mac:
+
 ## 2026-12-22 · Better colours and surfaces, 70 m range, much faster (made on the Mac, to check on Windows)
 
 The three scans that were also processed with RayStudio showed where this app was weaker: 9 to 12% of the points had
@@ -118,7 +165,13 @@ Windows test:
    `refine` part lists `moving_points`; `loop_closure.status` is `no_drift` after a few seconds.
 5. Open the window: Options has a new choice, Moving things, with a hover box; four rows of two choices; no label cut off.
 6. Watch the memory while the map is built: it should stay under 2 GB, however long the scan is.
-- [ ] Checked on Windows:
+- [x] Checked on Windows: 2026-12-23, Windows 11, 8-core laptop, 64 GB of RAM, 4 GB NVIDIA GPU.
+  - Build: 8 of 8 smoke checks. Tests: all passed, `test_the_whole_colour_step` ran on the Vulkan program.
+  - 3-minute scan without options: 23,317,820 points as on the Mac, 99.98% with a colour (89% before), four clocks
+    `measured`, and a sign and door frames sharper than in the old cloud. 349 s; the version of 12-16 took 308 s.
+  - All clean-up options: `no_drift`, and `moving_points` in the report. Peak memory of the map step 747 MB on the 9.5-minute scan.
+  - The 9.5-minute scan did not get through the colour step, and the window was too high for the laptop's screen. Both are
+    fixed in the entry of 2026-12-23.
 
 ## 2026-12-22 · Steam filter (made on the Mac, to check on Windows)
 
@@ -147,7 +200,8 @@ Windows test:
    a hover box, and no label is cut off.
 3. Run a capture with `--steam-filter standard`; the report's `refine` part lists `steam_points`. This also checks
    that the Vulkan colour step keeps the points in map order.
-- [ ] Checked on Windows:
+- [x] Checked on Windows: 2026-12-23. Tests passed, hover box there and nothing cut off. `steam_points` 91,038 on the
+  1.6-minute scan and 225,308 on the 9.5-minute scan at standard; colours are in map order.
 
 ## 2026-12-22 · Noise filter and smoothing levels (made on the Mac, to check on Windows)
 
@@ -177,7 +231,9 @@ Windows test:
 2. Open the window: Options has Noise filter, Thinning and Smoothing rows, each with a hover box, and the window
    still fits the screen (it is two rows taller).
 3. Run a capture with `--noise-filter light --thin 1 --smooth standard` and compare with the figures above.
-- [ ] Checked on Windows:
+- [x] Checked on Windows: 2026-12-23. Tests passed, hover boxes there. The window did not fit a laptop screen; it does since the
+  entry of 2026-12-23. 3-minute scan with `--noise-filter light --thin 1 --smooth standard`: 23.3 M points, 0.5% removed as stray,
+  12.4 M written, clean-up 91 s. Surface noise was not measured again.
 
 ## 2026-12-17 · Thinning and smoothing (new feature, off by default)
 

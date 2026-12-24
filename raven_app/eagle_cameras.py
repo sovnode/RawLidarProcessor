@@ -167,7 +167,7 @@ def colorize(slam_dir, image_bags, calib_json, output_dir, cameras=CAMERAS, time
     """
     from raven_app import eagle_photos
     from raven_app.time_gating import DEFAULT_TIME_WINDOW_S, point_scan_times
-    from raven_app.vulkan_engine import _photo_key, colorize_views
+    from raven_app.vulkan_engine import _photo_key, colorize_scan, colorize_views
     log = log or (lambda message: None)
     slam_dir, output_dir = Path(slam_dir), Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -198,18 +198,20 @@ def colorize(slam_dir, image_bags, calib_json, output_dir, cameras=CAMERAS, time
         report['camera_clock_found'] = found
         lap('clock')
     views, view_times = build_views(frames, calibration, trajectory, output_dir / 'images', time_offset, stride)
-    extra = {}
+    timed = None
     if point_times is not None and views:
         log('Comparing the photos')
         gains, covered = eagle_photos.compare_photos(views, view_times, points, point_times)
-        extra = dict(view_ranks=eagle_photos.steadiness(trajectory, view_times), time_scale=PHOTO_TIME_SCALE_S, view_covered=covered,
+        timed = dict(view_ranks=eagle_photos.steadiness(trajectory, view_times), time_scale=PHOTO_TIME_SCALE_S, view_covered=covered,
                      photometric={_photo_key(view[0]): {'log_gain': gain.tolist()} for view, gain in zip(views, gains)})
         in_use = ~covered.all(axis=0)
         report['photo_area_covered'] = round(float(covered[:, in_use].mean()), 3) if in_use.any() else 1.0
         lap('compare')
     log('Colouring the points')
-    rgb = colorize_views(points, views, output_dir, point_times=point_times, view_times=view_times,
-                         time_window=window if point_times is not None else 0.0, **extra)
+    if timed:
+        rgb = colorize_scan(points, views, output_dir, point_times, view_times, window, log=log, **timed)
+    else:
+        rgb = colorize_views(points, views, output_dir)
     if rgb is None:
         raise RuntimeError('GPU colorizer failed')
     lap('colorize')

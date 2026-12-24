@@ -12,12 +12,13 @@ import time
 import traceback
 from pathlib import Path
 
-from PyQt6.QtCore import QThread, QTimer, QUrl, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QThread, QTimer, QUrl, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QBrush, QColor, QDesktopServices, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QProgressBar, QPushButton, QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from . import APP_NAME, __version__, batch, pipeline, settings as settings_module
@@ -263,10 +264,22 @@ class MainWindow(QMainWindow):
         self.output_follows_capture = not self.settings['last_output_dir']
         self.last_report = None
         self.close_when_stopped = False
+        self.fitted = False            # set once the window has been fitted to the screen it opened on
 
+        # The sections are on a page that scrolls when the screen is too low for all of them, for example
+        # with the list of a batch; the buttons stay below it, always in view.
         central = QWidget()
         self.setCentralWidget(central)
-        layout = QVBoxLayout(central)
+        window_layout = QVBoxLayout(central)
+        self.page = QWidget()
+        layout = QVBoxLayout(self.page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea()
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setWidget(self.page)
+        window_layout.addWidget(self.scroll, 1)
 
         # --- folders --------------------------------------------------------------------------------
         folders = QGroupBox('Folders')
@@ -324,7 +337,7 @@ class MainWindow(QMainWindow):
         for index, (ext, label) in enumerate(settings_module.FORMATS.items()):
             box = QCheckBox(label)
             box.toggled.connect(lambda on, ext=ext: self.set_format(ext, on))
-            format_grid.addWidget(box, index // 2, index % 2)
+            format_grid.addWidget(box, index // 3, index % 3)
             self.format_boxes[ext] = box
         if sys.platform != 'darwin':
             format_grid.setVerticalSpacing(2)  # as tight as the Mac draws them
@@ -420,6 +433,7 @@ class MainWindow(QMainWindow):
                 ('Thinning:', self.thin_combo), ('Smoothing:', self.smooth_combo))):
             label = QLabel(text)
             label.setToolTip(combo.toolTip())
+            combo.installEventFilter(self)  # see eventFilter
             pairs.addWidget(label, at // 2, at % 2 * 2)
             pairs.addWidget(combo, at // 2, at % 2 * 2 + 1)
         pairs.setColumnStretch(1, 1)
@@ -472,10 +486,14 @@ class MainWindow(QMainWindow):
         self.results_tree.setRootIsDecorated(False)
         self.results_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.results_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.results_tree.setMinimumHeight(130)
+        self.results_tree.setMinimumHeight(70)  # it takes whatever height is left over, and scrolls by itself
+        self.results_tree.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.results_tree.itemDoubleClicked.connect(self._result_double_clicked)
         results_layout.addWidget(self.results_tree)
         layout.addWidget(results, 1)
+        if sys.platform != 'darwin':
+            for box in (folders, formats, options, progress, results):  # mac_look.py adds its own padding
+                box.layout().setContentsMargins(9, 3, 9, 3)
 
         # --- buttons -----------------------------------------------------------------------------
         buttons = QHBoxLayout()
@@ -489,7 +507,7 @@ class MainWindow(QMainWindow):
         buttons.addStretch(1)
         buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.start_button)
-        layout.addLayout(buttons)
+        window_layout.addLayout(buttons)
 
         self.settings_dialog = SettingsDialog(self)
         self._build_menus()
@@ -540,6 +558,30 @@ class MainWindow(QMainWindow):
             self._show_capture_status('', None)
         self.reset_stages()
         self.resize(760, 720)
+
+    # --- size ------------------------------------------------------------------------------------
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.fitted:
+            self.fitted = True
+            QTimer.singleShot(0, self.fit_to_screen)  # the title bar has its size only once the window is up
+
+    def fit_to_screen(self):
+        """Tall enough for every section, but never taller than the screen, and all of it on the screen."""
+        self.scroll.setMinimumWidth(self.page.minimumSizeHint().width() + self.scroll.verticalScrollBar().sizeHint().width())
+        room, frame = self.screen().availableGeometry(), self.frameGeometry()
+        borders = frame.height() - self.height()
+        wanted = self.height() - self.scroll.height() + self.page.sizeHint().height() + 60  # 60: more lines of results
+        self.resize(self.width(), min(wanted, room.height() - borders))
+        top = min(frame.top(), room.bottom() + 1 - self.height() - borders)
+        self.move(frame.left(), max(top, room.top()))
+
+    def eventFilter(self, watched, event):
+        """The mouse wheel scrolls the page; over a drop-down it would change a setting unnoticed."""
+        if event.type() == QEvent.Type.Wheel and isinstance(watched, QComboBox):
+            event.ignore()
+            return True
+        return super().eventFilter(watched, event)
 
     # --- menus -----------------------------------------------------------------------------------
     def _build_menus(self):

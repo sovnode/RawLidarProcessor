@@ -164,6 +164,42 @@ def test_the_whole_colour_step(room, tmp_path, place):
     assert (off - off.mean(axis=1, keepdims=True)).std() < 0.03        # the hue: 0.01
 
 
+def test_a_long_scan_is_cut_so_that_nothing_is_missing():
+    """Each part's job must hold every point its photos see, stay small, and the parts must cover the scan once."""
+    rng = np.random.default_rng(3)
+    counts = rng.integers(0, 60, 6000)                                 # ten minutes, ten scans a second, uneven
+    counts[2000:2300] = 0                                              # half a minute without a single point
+    times = np.repeat(100 + np.arange(6000) * 0.1, counts)
+    window, most = 6.0, 20_000
+    slices = vulkan_engine.time_slices(times, window, most)
+    assert len(slices) > 5 and slices[0][0] == 0 and slices[-1][1] == len(times)
+    assert all(before[1] == after[0] for before, after in zip(slices, slices[1:]))
+    for start, end, first, last in slices:
+        assert start < end and last - first <= most
+        needed = (times >= times[start] - 2 * window) & (times <= times[end - 1] + 2 * window)
+        assert first <= np.flatnonzero(needed)[0] and last > np.flatnonzero(needed)[-1]
+    assert vulkan_engine.time_slices(times, window, len(times)) == [(0, len(times), 0, len(times))]    # short: in one go
+    dense = vulkan_engine.time_slices(times, window, 10)               # more points a second than fit: still gets on
+    assert dense[-1][1] == len(times) and len(dense) <= 600 / (2 * window) + 1
+
+
+@pytest.mark.skipif(not vulkan_engine.vulkan_status()['ready'], reason='no colour program or no graphics chip for it')
+def test_a_long_scan_gets_the_same_colours_in_parts(room, monkeypatch):
+    folder, trajectory, points, point_times, taken, _ = room
+    views, times = build_views(stamped(taken, {'front': 0.0, 'back': 0.0}), CALIBRATION, trajectory, folder)
+    rng = np.random.default_rng(4)
+    options = dict(view_ranks=rng.uniform(0.2, 1, len(views)), view_covered=rng.random((len(views), 24, 32)) < 0.3, time_scale=1.0,
+                   photometric={vulkan_engine._photo_key(view[0]): {'log_gain': [float(rng.normal(0, 0.3))] * 3} for view in views})
+    whole = vulkan_engine.colorize_views(points, views, folder, point_times=point_times, view_times=times, time_window=1.0, **options)
+    messages = []
+    parts = vulkan_engine.colorize_scan(points, views, folder, point_times, times, 1.0, most=250_000, log=messages.append, **options)
+    assert len(messages) >= 3 and messages[0] == f'Colouring the points, part 1 of {len(messages)}'
+    assert (whole != 180).any(axis=1).mean() > 0.5
+    assert (whole == parts).all()                                      # the same to the last bit, across every cut
+    monkeypatch.setattr(vulkan_engine, 'colorize_views', lambda *_, **__: None)
+    assert vulkan_engine.colorize_scan(points, views, folder, point_times, times, 1.0, most=250_000, **options) is None
+
+
 def test_exposure_gains_follow_the_brightness(room):
     folder, trajectory, points, point_times, taken, level = room
     views, times = build_views(stamped(taken, {'front': 0.0, 'back': 0.0}), CALIBRATION, trajectory, folder)
