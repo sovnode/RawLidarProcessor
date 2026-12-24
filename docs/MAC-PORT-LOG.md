@@ -56,7 +56,23 @@ Mac test:
    than before, and `colored.ply` in the work folder the same file as before, byte for byte.
 3. Open the window: nothing cut off, the three format columns line up, and it looks right with a batch list and when made
    as low as it goes.
-- [ ] Checked on the Mac:
+- [x] Checked on the Mac: 2026-12-24, 8 cores, 16 GB of RAM.
+  - Tests: all 32 passed; `test_a_long_scan_gets_the_same_colours_in_parts` ran the Metal program.
+  - Colours: `colored.ply` from the version before and from this one is the same file, byte for byte, on the 3.3-minute scan
+    (35.8 M points, 3 parts) and the 9.5-minute scan (97.0 M, 8 parts). With all clean-up on but no thinning, the RCS files
+    are also the same as those of 2026-12-22, and the E57 files differ only in the two random IDs each file gets.
+  - Time of the colour step, both versions run in turn on the same map, two rounds, other programs running:
+
+    | | Version before | This version |
+    |---|---|---|
+    | 3.3-minute scan | 34.1 s, 30.4 s | 31.5 s, 34.2 s |
+    | 9.5-minute scan | 97.0 s, 97.4 s | 101.4 s, 101.0 s |
+
+    So 2% and 4% longer on average. The full runs of the day took longer than on 2026-12-22 (193 and 597 s against 147 and 465 s)
+    because the computer was busy: the map and the clean-up, which did not change, were slower too.
+  - Window: native look, nothing cut off, the three format columns line up, and the buttons stay in view as low as it goes.
+    One difference: when a batch list appears, the window used to grow by about 100 pixels; now it keeps its height and the page
+    scrolls, also on a screen with room to spare.
 
 ## 2026-12-22 · Better colours and surfaces, 70 m range, much faster (made on the Mac, to check on Windows)
 
@@ -265,7 +281,9 @@ Mac test:
    "Smooth flat surfaces"; hovering either shows its box. Settings from before the change load with both off.
 3. Run a capture with `--thin 2 --smooth` and compare point count, time and the report's `refine` block with
    the figures above. Smoothing is CPU-only (scipy uses all cores); expect it to be faster on Apple silicon.
-- [ ] Checked on the Mac:
+- [x] Checked on the Mac: 2026-12-24, with the options as they are now (levels instead of a tick, clean-up in C++).
+  Tests passed; both off by default and with a settings file from before; hover boxes there. `--thin 2 --smooth standard` on the
+  3.3-minute scan: 35.8 M to 7.4 M points, clean-up 27.5 s, RCS 164 MB. The two scans measured above were not run again.
 
 ## 2026-12-17 · Windows window drawn like the Mac (Windows only)
 
@@ -277,14 +295,14 @@ Files: `rawlidarprocessor/mac_look.py`, `rawlidarprocessor/theme/*.svg`, `gui.py
 Commit dbad429.
 
 Mac test: open the window and check it looks exactly as before (native Aqua, no Fusion).
-- [ ] Checked on the Mac:
+- [x] Checked on the Mac: 2026-12-24. Native macOS style, no Fusion.
 
 ## 2026-12-17 · Launchers on the Windows PC (Windows only, nothing to port)
 
 The Field Capture Dashboard button and the desktop shortcut run `.venv\Scripts\pythonw.exe -m rawlidarprocessor`.
 `lidarcamera360.py gui` opens upstream's LidarCamera360 window, not this app. On the Mac, check that the app's
 launcher also runs `-m rawlidarprocessor`.
-- [ ] Checked on the Mac:
+- [x] Checked on the Mac: 2026-12-24. The app made by `tools/make_mac_app.py` runs `-m rawlidarprocessor`.
 
 ## 2026-12-16 · First Windows build (8523c76)
 
@@ -299,4 +317,5 @@ Changes that also run on the Mac:
 - `tools/vcpkg-overlays/eigen3` pins Eigen 3.4.1 for vcpkg; the Mac build uses Homebrew, so no change.
 
 Mac test: `tools/build_mac.sh` (or the usual build) still passes its smoke test; process one capture.
-- [ ] Checked on the Mac:
+- [x] Checked on the Mac: 2026-12-24. `tools/build_mac.sh` passes its smoke test, and two scans were processed with that build.
+  There is no `bin/` folder in the Mac checkout, so the fresh build is the one in use.
