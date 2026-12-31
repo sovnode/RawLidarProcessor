@@ -11,34 +11,41 @@ Rules for Windows work (set by the user on 2026-12-17):
 
 ---
 
-## 2026-12-30 · The floor is levelled on the floor that was walked on
+## 2026-12-31 · The floor is levelled on the floor that was walked on
 
-**`rcs_export` must be built again on the Mac** (`tools/build_rcs_export.py`): the app now passes it `--floor`, which an older
-build refuses with "Unknown option: --floor".
+**`rcs_export` must be built again on the Mac** (`tools/build_rcs_export.py`). Until then the app says after a run:
+"Check the floor: rcs_export is an older build that can take a ceiling for the floor".
 
-What was wrong: the export engine takes the fullest 2 cm slice in the lower half of the cloud for the floor. When the map
+What was wrong: the export engine took the fullest 2 cm slice in the lower half of the cloud for the floor. When the map
 leans, no slice holds the floor. On the first Raven scan, whose map leans 2.4 degrees, it chose a piece of the ceiling: the
 tilt stayed in and Z = 0 lay about 2 m above the floor. An indoor Eagle scan had the same fault (Z = 0 about 2.5 m too high).
 
-What it does now (`rawlidarprocessor/floor.py`, new; `find_floor` and `export` in `pipeline.py`; `--floor A B C` in
-`native/rcs_export/Program.cs`):
-- The floor is looked for 0.3 to 3 m under the scanner's path. Heights are measured from the path, so a lean does not matter.
-- Walls, ceilings and other flat surfaces first say which way is up. A floor more than about a degree from that is a ramp or
-  a yard, and does not tilt the map.
-- The walls are squared again with the right floor.
-- The report has a `floor` block: tilt, area, spread, scanner height. When no floor is clear the engine looks itself, as before.
-- "Level the floor" and `--no-level` work as before. It adds about 10 s to a run.
+What it does now: the export engine is Ray2RCS at commit a4e9d76, which has a new floor finder (`app/FloorFinder.cs` there).
+- Walls and ceilings first show which way is up. The floor may lean at most a quarter of a degree from that, so a ramp, a
+  yard or two floors with a step between them do not tilt the map.
+- `pipeline.walked_path` puts the scanner's path beside the cloud as `NAME.work/trj.txt`; only the floor under it counts.
+- When no floor is clear the cloud keeps its own tilt and height, and the window says "Check the floor: ..." with the reason.
+  `floor_note` and `floor_tilt_removed_deg` are in the report for every file written.
+- Commit c79a3d9 (a floor finder in this repository, passed on with `--floor`) is taken out again: `floor.py` and `--floor` are gone.
 
-Measured on seven scans, as the range (5th to 95th percentile) of floor heights over 4 m squares: Raven 26 cm before, 1 cm now;
-five of the six Eagle scans as good or better. The sixth crosses sloping ground, so its floor spreads either way.
+Measured on seven scans, as degrees between the levelling and the floor's own slope in 2 m pieces:
+
+| Scan | Before | c79a3d9 | Now |
+|---|---|---|---|
+| Raven, 5 minutes | 2.40 | 0.06 | 0.06 |
+| Eagle, indoor, 1 | 0.90 | 0.36 | 0.10 |
+| Eagle, indoor, 2 (short) | 0.26 | 0.63 | 0.16 |
+| Eagle, 3-minute test scan (crosses sloping ground) | 0.90 | 0.86 | 0.50 |
+| Eagle, 4.5-minute scan | 0.12 | 0.16 | 0.09 |
+| Eagle, 9.5-minute scan | 0.24 | 0.14 | 0.18 |
+| Eagle, 1.6-minute scan | 0.13 | 0.11 | 0.29 |
 
 Windows only: `tools/build_rcs_export.py` publishes straight into `bin/`. Defender stops a fresh unsigned exe in
 `build/native/` even from being copied.
 
 Mac test:
-1. Build `rcs_export` again and run `pytest tests/test_floor.py`.
-2. Process one capture. `NAME.report.json` has a `floor` block with a `scanner_height_m` that fits how it was carried, and in
-   the cloud the floor lies at Z = 0.
+1. Build `rcs_export` again and run `pytest tests/test_levelling.py` (14 tests, none skipped).
+2. Process one capture. The window does not say "Check the floor", and in the cloud the floor lies at Z = 0.
 - [ ] Checked on the Mac:
 
 ## 2026-12-30 · Raven scans, also straight from the scanner's SD card

@@ -241,6 +241,13 @@ def test_pipeline_error_shows_message(window, capture, tmp_path, monkeypatch, ap
     assert 'rcs_export is not built' in w.message_label.text()
 
 
+@pytest.mark.parametrize('note', ['', 'too few flat walls'])
+def test_a_floor_that_was_not_clear_is_said(window, note):
+    w = window()
+    w.on_succeeded({'total_seconds': 75, 'outputs': [{'path': 'scan.rcs', 'floor_note': note}]})
+    assert w.message_label.text() == 'Finished in 1:15' + (f'. Check the floor: {note}' if note else '')
+
+
 def test_unexpected_error_shows_traceback(window, capture, tmp_path, monkeypatch, app):
     w = _run_and_capture_error(window, capture, tmp_path, monkeypatch, app, RuntimeError('GPU colorizer failed'))
     assert 'RuntimeError: GPU colorizer failed' in w.error_box.text()

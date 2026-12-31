@@ -22,6 +22,7 @@
     <Compile Include="$(Ray2RcsSrc)/OpenCloudWriters.cs" />
     <Compile Include="$(Ray2RcsSrc)/RcsOctreeWriter.cs" />
     <Compile Include="$(Ray2RcsSrc)/ScanAnalyzerAndExporter.cs" />
+    <Compile Include="$(Ray2RcsSrc)/FloorFinder.cs" />
     <Compile Include="$(Ray2RcsSrc)/AppConfig.cs" />
     <Compile Include="$(Ray2RcsSrc)/AdskRcBridge.cs" />
   </ItemGroup>

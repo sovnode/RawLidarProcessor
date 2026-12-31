@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RAY2RCS_URL = 'https://github.com/sovnode/Ray2RCS'
-RAY2RCS_COMMIT = '442da7121777bdca8987abf9d57ea68c9ae5d67f'  # v1.2.1
+RAY2RCS_COMMIT = 'a4e9d76898af304c75c6c7f7157cc64c24064395'  # v1.2.1 and the new floor levelling
 
 
 def main():

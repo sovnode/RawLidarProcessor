@@ -75,7 +75,7 @@ What it does (`set -euo pipefail`, so it stops at the first error; re-running sk
 ```
 
 This clones `https://github.com/sovnode/Ray2RCS` into `build/deps-src/Ray2RCS`, checks out the
-pinned commit `442da712...` (v1.2.1), and publishes a self-contained single-file `osx-arm64`
+pinned commit `a4e9d768...` (v1.2.1 and the new floor levelling), and publishes a self-contained single-file `osx-arm64`
 program, so running it needs no .NET. Expected last line:
 
 ```

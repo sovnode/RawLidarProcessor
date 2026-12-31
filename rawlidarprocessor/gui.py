@@ -1288,6 +1288,14 @@ class MainWindow(QMainWindow):
                     child.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     top.addChild(child)
                 top.setExpanded(len(report.get('items', [])) <= 3)
+                warning = pipeline.floor_warning(item.outputs)
+                if warning:
+                    message = QTreeWidgetItem([warning, ''])
+                    message.setForeground(0, amber)
+                    message.setToolTip(0, warning)
+                    top.insertChild(0, message)
+                    message.setFirstColumnSpanned(True)
+                    top.setExpanded(True)
             else:
                 top.setForeground(0, red if item.state == 'failed' else amber)
                 if item.state == 'failed':
@@ -1361,7 +1369,9 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(1000)
         self.show_results(report)
         total = report.get('total_seconds')
-        self.message_label.setText(f'Finished in {format_elapsed(total)}' if total is not None else 'Finished')
+        text = f'Finished in {format_elapsed(total)}' if total is not None else 'Finished'
+        warning = pipeline.floor_warning(report.get('outputs', []))
+        self.message_label.setText(f'{text}. {warning}' if warning else text)
 
     def show_results(self, report):
         self.results_tree.clear()

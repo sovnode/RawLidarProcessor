@@ -147,7 +147,7 @@ The steps, in order, with what each prints:
    If `build\native` was configured with another generator or from another folder (for example a
    copied Mac build), the script deletes it and configures again (it holds generated files only).
 6. `=== rcs_export (Ray2RCS engine, .NET, self-contained)`: runs `tools/build_rcs_export.py`.
-   That clones `https://github.com/sovnode/Ray2RCS` at commit `442da712...` (v1.2.1) into
+   That clones `https://github.com/sovnode/Ray2RCS` at commit `a4e9d768...` (v1.2.1 and the new floor levelling) into
    `build\deps-src\Ray2RCS` and publishes `win-x64`. It ends with
    `rcs_export (Ray2RCS engine 1.2.1) -> C:\src\RawLidarProcessor\bin\rcs_export.exe`. It is written straight
    into `bin\`, because Defender can stop a fresh unsigned exe in another folder even from being copied.
