@@ -353,7 +353,7 @@ if ((Test-Path -LiteralPath $assets) -and ((Get-Content -LiteralPath $assets -Ra
     }
 }
 Invoke-Checked $venvPython @('tools/build_rcs_export.py')
-$rcsBuilt = Join-Path $projectRoot 'build/native/rcs_export.exe'
+$rcsBuilt = Join-Path $projectRoot 'bin/rcs_export.exe'  # written straight into bin/, see the script
 if (-not (Test-Path -LiteralPath $rcsBuilt)) { throw "tools/build_rcs_export.py finished but $rcsBuilt is missing." }
 
 # ---------------------------------------------------------------------------------------------
@@ -370,7 +370,6 @@ Copy-Item -LiteralPath (Join-Path $colorizerDir 'vulkan_colorizer.exe') -Destina
 Copy-Item -Path (Join-Path $colorizerDir '*.dll') -Destination $binDir -Force -ErrorAction SilentlyContinue
 Copy-Item -Path (Join-Path $colorizerDir 'shaders/*.spv') -Destination $shaderDir -Force
 Copy-Item -Path (Join-Path $VcpkgRoot "installed/$Triplet/bin/*.dll") -Destination $binDir -Force
-Copy-Item -LiteralPath $rcsBuilt -Destination $binDir -Force
 Write-Host "bin/ now holds $(@(Get-ChildItem -LiteralPath $binDir -File).Count) files."
 
 # ---------------------------------------------------------------------------------------------

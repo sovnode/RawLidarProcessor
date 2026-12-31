@@ -4,7 +4,9 @@
 
 Needs the .NET SDK 10 or newer (macOS: brew install dotnet; Windows: winget install Microsoft.DotNet.SDK.10).
 Fetches Ray2RCS at a pinned commit into build/deps-src and publishes a self-contained
-single-file program to build/native/rcs_export[.exe]; no .NET runtime is needed to run it.
+single-file program to build/native/rcs_export (Windows: bin/rcs_export.exe); no .NET runtime is needed to run it.
+On Windows it is written straight into bin/, the folder the app runs its tools from: Defender's rule against new
+unsigned programs also stops a fresh exe elsewhere from being read, so it could not be copied there afterwards.
 """
 import os
 import platform
@@ -32,16 +34,18 @@ def main():
         subprocess.run(['git', '-C', str(source), 'checkout', '--quiet', RAY2RCS_COMMIT], check=True)
     arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
     system = {'Darwin': 'osx', 'Windows': 'win'}.get(platform.system(), 'linux')
-    staging = ROOT / 'build' / 'rcs_export_publish'
+    staging = ROOT / 'bin' if system == 'win' else ROOT / 'build' / 'rcs_export_publish'
     env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1')
     subprocess.run([dotnet, 'publish', str(ROOT / 'native' / 'rcs_export' / 'RcsExport.csproj'), '-c', 'Release',
                     '-r', f'{system}-{arch}', '--self-contained', 'true', '-p:PublishSingleFile=true',
                     f'-p:Ray2RcsSrc={source / "app"}', '-o', str(staging), '--nologo', '-v', 'quiet'],
                    check=True, env=env)
     name = 'rcs_export' + ('.exe' if system == 'win' else '')
-    target = ROOT / 'build' / 'native' / name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(staging / name, target)
+    target = staging / name
+    if system != 'win':
+        target = ROOT / 'build' / 'native' / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(staging / name, target)
     try:
         version = subprocess.run([str(target), '--version'], capture_output=True, text=True).stdout.strip()
     except OSError as exc:

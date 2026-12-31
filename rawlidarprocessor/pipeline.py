@@ -257,8 +257,21 @@ def close_loops(slam_dir, work, log=None):
     return (work / 'loop_closure' if summary['applied'] else slam_dir), summary
 
 
-def export(cloud, output_dir, name, settings, progress=None, cancel=None, log_path=None):
-    """Write cloud (a .ply/.pcd/.las) to every enabled format with the Ray2RCS engine."""
+def find_floor(cloud, slam_dir):
+    """The floor under the walked path, see floor.py; None (the export engine then looks itself) if it is not clear."""
+    import numpy as np
+    from . import floor
+    try:
+        return floor.find(floor.read_ply(cloud), floor.read_path(slam_dir))
+    except (OSError, ValueError, np.linalg.LinAlgError):
+        return None
+
+
+def export(cloud, output_dir, name, settings, progress=None, cancel=None, log_path=None, floor=None):
+    """Write cloud (a .ply/.pcd/.las) to every enabled format with the Ray2RCS engine.
+
+    floor: (a, b, c) of the floor z = a x + b y + c in the cloud's coordinates; None lets the engine look for it.
+    """
     formats = [ext for ext in settings_module.FORMATS if settings['formats'].get(ext)]
     if not formats:
         raise PipelineError('No output format is selected')
@@ -268,6 +281,8 @@ def export(cloud, output_dir, name, settings, progress=None, cancel=None, log_pa
     command = [str(tool('rcs_export')), str(cloud), '--units', settings['units'], '--origin', settings['origin']]
     for target in targets:
         command += ['--out', str(target)]
+    if floor is not None and settings['level_floor']:
+        command += ['--floor', *(repr(float(value)) for value in floor)]
     command += [flag for flag, on in (('--no-level', not settings['level_floor']),
                                       ('--no-square', not settings['square_walls']),
                                       ('--no-normals', not settings['normals'])) if on]
@@ -378,8 +393,11 @@ def run(capture_dir, output_dir, settings=None, progress=None, cancel=None, gate
         cloud = work / 'refined.ply'
         written = progress and (lambda stage, fraction, message: progress(stage, 0.5 + fraction / 2, message))
     step('export', 0.5 if clean_up else 0.0, 'Analysing the cloud')
+    floor = find_floor(cloud, cloud_dir) if settings['level_floor'] else None
+    if settings['level_floor']:
+        report['floor'] = floor or {'plane': None, 'reason': 'no clear floor under the path; levelled by the export engine'}
     report['outputs'] = export(cloud, output_dir, capture.name, settings, written, cancel,
-                               log_path=work / 'export.log')
+                               log_path=work / 'export.log', floor=floor and floor['plane'])
     report['total_seconds'] = round(time.perf_counter() - started, 1)
     (output_dir / f'{capture.name}.report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     if not settings['keep_work_files']:

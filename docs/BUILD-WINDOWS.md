@@ -20,7 +20,7 @@ RawLidarProcessor turns a 3DMakerPro Eagle Max capture folder (`LIDAR_*.bag`, `I
 | Python environment | Python 3.12 with `requirements.txt`, PyQt6, the desktop UI's widget packages (PyQt6-Fluent-Widgets, PyQt6-Frameless-Window) and pytest | `.venv` | `.venv\Scripts\python.exe` |
 | `fastlivo2.exe` | FAST-LIVO2 SLAM engine (GPL-2.0, separate program) | `native/` (CMake, vcpkg) | `build\native\Release\`, copied to `bin\` |
 | `vulkan_colorizer.exe` | GPU colouring from the scanner's four cameras | `native/vulkan_colorizer/` | `build\native\vulkan_colorizer\Release\`, copied to `bin\` (shaders to `bin\shaders\`) |
-| `rcs_export.exe` | Ray2RCS engine, writes E57, RCS, LAS, PLY, PCD, PTS and XYZ | `native/rcs_export/` + Ray2RCS v1.2.1 (.NET) | `build\native\`, copied to `bin\` |
+| `rcs_export.exe` | Ray2RCS engine, writes E57, RCS, LAS, PLY, PCD, PTS and XYZ | `native/rcs_export/` + Ray2RCS v1.2.1 (.NET) | `bin\` |
 
 One script builds all four: `tools\build_windows.ps1`. It also copies the vcpkg DLLs into
 `bin\`. Why `bin\`: `rawlidarprocessor/pipeline.py` `tool()` looks for helpers only in `bin\`
@@ -149,8 +149,9 @@ The steps, in order, with what each prints:
 6. `=== rcs_export (Ray2RCS engine, .NET, self-contained)`: runs `tools/build_rcs_export.py`.
    That clones `https://github.com/sovnode/Ray2RCS` at commit `442da712...` (v1.2.1) into
    `build\deps-src\Ray2RCS` and publishes `win-x64`. It ends with
-   `rcs_export (Ray2RCS engine 1.2.1) -> C:\src\RawLidarProcessor\build\native\rcs_export.exe`.
-7. `=== Copying the tools and their DLLs into bin/`: copies the four programs and their DLLs
+   `rcs_export (Ray2RCS engine 1.2.1) -> C:\src\RawLidarProcessor\bin\rcs_export.exe`. It is written straight
+   into `bin\`, because Defender can stop a fresh unsigned exe in another folder even from being copied.
+7. `=== Copying the tools and their DLLs into bin/`: copies the other three programs and all DLLs
    (vcpkg's `installed\x64-windows\bin\*.dll`) into `bin\`, and the colorizer shaders into
    `bin\shaders\`. Prints how many files `bin\` holds.
 8. `=== Smoke test`: see the next section.

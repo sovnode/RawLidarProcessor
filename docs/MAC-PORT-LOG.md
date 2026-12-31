@@ -11,6 +11,36 @@ Rules for Windows work (set by the user on 2026-12-17):
 
 ---
 
+## 2026-12-30 · The floor is levelled on the floor that was walked on
+
+**`rcs_export` must be built again on the Mac** (`tools/build_rcs_export.py`): the app now passes it `--floor`, which an older
+build refuses with "Unknown option: --floor".
+
+What was wrong: the export engine takes the fullest 2 cm slice in the lower half of the cloud for the floor. When the map
+leans, no slice holds the floor. On the first Raven scan, whose map leans 2.4 degrees, it chose a piece of the ceiling: the
+tilt stayed in and Z = 0 lay about 2 m above the floor. An indoor Eagle scan had the same fault (Z = 0 about 2.5 m too high).
+
+What it does now (`rawlidarprocessor/floor.py`, new; `find_floor` and `export` in `pipeline.py`; `--floor A B C` in
+`native/rcs_export/Program.cs`):
+- The floor is looked for 0.3 to 3 m under the scanner's path. Heights are measured from the path, so a lean does not matter.
+- Walls, ceilings and other flat surfaces first say which way is up. A floor more than about a degree from that is a ramp or
+  a yard, and does not tilt the map.
+- The walls are squared again with the right floor.
+- The report has a `floor` block: tilt, area, spread, scanner height. When no floor is clear the engine looks itself, as before.
+- "Level the floor" and `--no-level` work as before. It adds about 10 s to a run.
+
+Measured on seven scans, as the range (5th to 95th percentile) of floor heights over 4 m squares: Raven 26 cm before, 1 cm now;
+five of the six Eagle scans as good or better. The sixth crosses sloping ground, so its floor spreads either way.
+
+Windows only: `tools/build_rcs_export.py` publishes straight into `bin/`. Defender stops a fresh unsigned exe in
+`build/native/` even from being copied.
+
+Mac test:
+1. Build `rcs_export` again and run `pytest tests/test_floor.py`.
+2. Process one capture. `NAME.report.json` has a `floor` block with a `scanner_height_m` that fits how it was carried, and in
+   the cloud the floor lies at Z = 0.
+- [ ] Checked on the Mac:
+
 ## 2026-12-30 · Raven scans, also straight from the scanner's SD card
 
 **1. Raven support** (`rawlidarprocessor/pipeline.py`, `raven_app/eagle_cameras.py`, `raven_app/eagle_photos.py`)
