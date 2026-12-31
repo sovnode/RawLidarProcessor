@@ -137,7 +137,7 @@ def test_capture_validation(window, capture, tmp_path, settings_file):
     w = window()
     w.set_capture(str(tmp_path))
     assert w.capture is None
-    assert 'not an Eagle capture folder' in w.capture_status.text()
+    assert 'not an Eagle or Raven capture folder' in w.capture_status.text()
     assert 'LIDAR_*.bag' in w.capture_status.text()
     assert not w.start_button.isEnabled()
 

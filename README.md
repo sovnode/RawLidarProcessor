@@ -1,14 +1,14 @@
 # RawLidarProcessor
 
 RawLidarProcessor is a desktop app and command-line tool that turns a raw **3DMakerPro Eagle Max**
-capture folder into coloured point clouds, without the vendor's RayStudio. A capture folder is
+or **Raven** capture folder into coloured point clouds, without the vendor's RayStudio. A capture folder is
 what the scanner records: `LIDAR_*.bag`, `IMAGE_*.bag` and `calibration/calib.json`.
 
 It runs in three steps:
 
 1. **SLAM:** the native FAST-LIVO2 engine (`fastlivo2`, a separate GPL-2.0 program) builds the map
    from the LiDAR and IMU. Loop closure is optional.
-2. **Colour:** each point takes its colour from the scanner's four built-in fisheye cameras, only
+2. **Colour:** each point takes its colour from the scanner's built-in fisheye cameras (four on the Eagle Max, one on the Raven), only
    from frames taken near the time the point was scanned. The delay of each camera's clock and the
    brightness of each photo are measured from the photos first, and so are the parts of a photo
    where someone stands in the way, usually the person carrying the scanner: those are not used
@@ -24,12 +24,25 @@ coloured, times, files written). Its working files (map, camera frames, coloured
 
 **Defaults** (saved per user and changed in the window; the command line overrides them for one
 run): E57 + RCS, metres, origin at the lower-left corner, floor levelled, walls squared, normals
-on, loop closure off, no clean-up, 6 s colour time window, all CPU cores, working files kept.
+on, loop closure off, no clean-up, 6 s colour time window (20 s for a Raven), all CPU cores, working files kept.
 
 | Platform | Status |
 |---|---|
 | macOS, Apple Silicon | Working. A 3-minute scan was processed in about 90 s on an 8-core Mac with 16 GB of RAM. |
 | Windows 10/11 x64 | Working. Built from source on Windows 11 (Visual Studio 2026, no Vulkan SDK needed). On an 8-core laptop with a 4 GB NVIDIA GPU a 3-minute scan was processed in about 6 min, and the 9.5-minute, 97-million-point scan with all clean-up in about 35 min, against 89 min in RayStudio on the same PC. |
+
+### Straight from a Raven's SD card (Windows)
+
+The Raven formats its SD card as ext4, which Windows cannot read: it offers to format the card, which would erase
+the scans, so choose **Cancel**. RawLidarProcessor reads the card itself. Put it in a card reader, and the window shows the card
+with **Use scans…** beside it. Pick the scans and the output folder, then click Start. The scan is copied
+to the working files first (about 20 seconds for a 5-minute scan), after which the card can be taken out. Nothing on the card is
+changed, and no driver or administrator rights are needed.
+
+On the command line, give the card's drive for every scan on it, or one scan as `F:\data\NAME`.
+
+The Raven has one camera instead of four, so a surface is often photographed later than it is scanned. That is why its
+colour time window is 20 s unless it is changed: on a 5-minute scan that coloured 96% of the points, against 76% with 6 s.
 
 ### Several captures at once
 

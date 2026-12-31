@@ -27,7 +27,7 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import pipeline, settings as settings_module
+from . import pipeline, raven_card, settings as settings_module
 
 #: Measured on an 8-core (6 performance + 2 efficiency), 16 GB Apple Silicon Mac with a 3-minute
 #: and a 4.5-minute Eagle Max scan, default settings, fresh output (no reused map):
@@ -69,10 +69,19 @@ def looks_like_capture(folder):
 def find_captures(folder):
     """[folder] when it is a capture; otherwise its subfolders that look like captures, sorted.
 
-    Only one level down is searched.  Raises PipelineError when nothing is found.
+    Only one level down is searched.  On a Raven's card, given as its drive (F:\\) or a place on it,
+    every scan there is found.  Raises PipelineError when nothing is found.
     """
     folder = Path(folder)
-    if not folder.is_dir():
+    if raven_card.is_card(folder):
+        try:
+            found = sorted(Path(scan.path) for scan in raven_card.scans_under(folder))
+        except raven_card.CardError as error:
+            raise pipeline.PipelineError(str(error)) from error
+        if not found:
+            raise pipeline.PipelineError(f'No scan at {folder} on the Raven card')
+        return found
+    if not pipeline.is_folder(folder):
         raise pipeline.PipelineError(f'Not a folder: {folder}')
     if looks_like_capture(folder):
         return [folder]
@@ -83,7 +92,7 @@ def find_captures(folder):
     except OSError as error:
         raise pipeline.PipelineError(f'Cannot read {folder}: {error}') from error
     if not found:
-        raise pipeline.PipelineError(f'{folder.name} is not an Eagle capture folder and holds none '
+        raise pipeline.PipelineError(f'{folder.name} is not an Eagle or Raven capture folder and holds none '
                                      '(looked one level down for LIDAR_*.bag, IMAGE_*.bag and calibration/calib.json)')
     return found
 
@@ -205,8 +214,9 @@ def plan_for(count, setting=0, cores=None, memory_gb=None, threads=0):
 def peak_memory_gb(folder):
     """The memory to keep for a capture beside others, from the size of its laser recording."""
     try:
-        recorded = sum(bag.stat().st_size for bag in Path(folder).glob('LIDAR_*.bag'))
-    except OSError:
+        recorded = pipeline.bag_bytes(raven_card.find_scan(folder).bags('LIDAR') if raven_card.is_card(folder)
+                                      else Path(folder).glob('LIDAR_*.bag'))
+    except (OSError, raven_card.CardError):
         recorded = 0
     return CAPTURE_BASE_GB + CAPTURE_GB_PER_GB * recorded / 1e9
 

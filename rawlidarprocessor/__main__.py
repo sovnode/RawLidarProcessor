@@ -3,6 +3,8 @@ python -m rawlidarprocessor CAPTURE_DIR OUTPUT_DIR [options]   process one captu
 python -m rawlidarprocessor CAPTURE_DIR [CAPTURE_DIR ...] OUTPUT_DIR [options]
                                          process several captures; a CAPTURE_DIR may also be a
                                          folder that holds capture folders (one level down)
+On Windows a CAPTURE_DIR may be a scan on a Raven's SD card (F:\\data\\NAME), or the card's drive
+(F:\\) for every scan on it.
 """
 import argparse
 import json
@@ -88,7 +90,7 @@ def main(argv=None):
             parser.error(f'--jobs must be auto or 1..{settings_module.MAX_BATCH_JOBS}')
     from . import batch
     if len(args.capture) == 1 and (batch.looks_like_capture(args.capture[0])
-                                   or not pipeline.Path(args.capture[0]).is_dir()):
+                                   or not pipeline.is_folder(args.capture[0])):
         return _single(args.capture[0], args.output, settings)
     captures, problems = batch.expand(args.capture)
     for path, problem in problems:

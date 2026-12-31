@@ -11,6 +11,45 @@ Rules for Windows work (set by the user on 2026-12-17):
 
 ---
 
+## 2026-12-30 · Raven scans, also straight from the scanner's SD card
+
+**1. Raven support** (`rawlidarprocessor/pipeline.py`, `raven_app/eagle_cameras.py`, `raven_app/eagle_photos.py`)
+- The scanner is told by the laser recording's topics (map settings: `FAST-LIVO2/config/raven.yaml` or `eagle.yaml`) and by
+  the cameras in `calib.json` (`scanner_cameras`). Nothing to choose. Any other set of cameras stops with a clear message.
+- The Raven has one camera, mounted on its side. Its photos are stored a quarter turn clockwise from the upright picture
+  that `calib.json` describes: `RAVEN_ROTATIONS`, and `load_calibration` now takes 90 as well as 180.
+- Its photo time stamps are right (2 ms measured, against 91 ms on the Eagle), so 0 is used where the photos do not tell.
+- Points are kept up to 70 m, as for the Eagle (`MAP_RANGE_M`); `raven.yaml` itself does not say, and the engine's default is 32 m.
+- The colour time window is 20 s for a Raven while the setting is at its default of 6 s (`RAVEN_TIME_WINDOW_S`). The hover box says so.
+
+**2. Scans from the card** (`rawlidarprocessor/raven_card.py`, new; `gui.py`, `batch.py`, `pipeline.py`, `__main__.py`)
+- The Raven's SD card is ext4, which neither Windows nor macOS reads. `raven_card.py` reads it without a driver or administrator
+  rights, never writes to it, and uses the standard library only.
+- The window looks every 3 s. With a card in a reader a row appears under the captures: which drive, how many scans, **Use scans…**
+  (hover box: what it does, that Windows' offer to format must be refused, time and disk space). File menu: the same.
+- Start copies the scan to `NAME.work/scan/` first. The card can then be taken out, and a later run uses that copy.
+- A path on the card looks like `F:\data\NAME`. The command line takes that or the drive.
+- A card taken out while the Raven was still on, and a recording that was never finished, are both said in plain words.
+
+Measured on Windows (8 cores, 4 GB NVIDIA GPU), a 5-minute Raven scan of 47.1 M points, straight from the card to .e57 and .rcs:
+
+| | 6 s window | 20 s window |
+|---|---|---|
+| Colour | 70 s | 120 s |
+| Points coloured | 76% | 96% |
+| In all | 187 s, from a folder | 244 s, with 15 s copying from the card |
+
+Not compared with RayStudio yet.
+
+Files: also `tests/test_raven_card.py` (new, on small made-up cards) and one message in `tests/test_rawlidarprocessor_gui.py`.
+
+**To do on the Mac**
+- [ ] Process a Raven capture folder. The colours should sit on the surfaces, and about 96% of the points should have one.
+- [ ] An Eagle scan gives the same result as before.
+- [ ] The card row and the File menu entry do not show on the Mac: `raven_card.cards()` returns nothing there. To port it, `Card` can open
+  `/dev/rdiskN` the same way, but macOS asks for an administrator to read a raw disk.
+- [ ] `pytest tests/test_raven_card.py`: the tests with a drive letter are skipped on the Mac.
+
 ## 2026-12-23 · Scans of any length are coloured on a 4 GB graphics card; the window fits a laptop screen
 
 **1. Colouring in parts** (`raven_app/vulkan_engine.py`: `time_slices`, `colorize_scan`; `raven_app/eagle_cameras.py`)

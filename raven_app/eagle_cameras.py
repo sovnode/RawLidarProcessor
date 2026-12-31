@@ -1,8 +1,9 @@
-"""Colorize an Eagle SLAM cloud from the scanner's own four cameras.
+"""Colorize an Eagle or Raven SLAM cloud from the scanner's own cameras: four on the Eagle Max, one on the Raven.
 
 The Eagle Max records its cameras in IMAGE_*.bag as JPEG frames on the LiDAR clock and
 ships a factory calibration (calibration/calib.json) with fisheye intrinsics and a
-LiDAR-to-camera transform for each of front, back, left and right.  Every frame becomes
+LiDAR-to-camera transform for each of front, back, left and right.  The Raven does the same
+with a front camera only.  Every frame becomes
 one colorizer view posed from the LIO trajectory.  What the calibration leaves out (when
 exactly each photo was taken, how bright it is) is measured from the photos: eagle_photos.py.
 """
@@ -18,6 +19,9 @@ CAMERAS = ('front', 'right', 'back', 'left')
 #: bag keeps their frames as read while calib.json describes them upright.  Found by
 #: overlaying LiDAR points on the frames (tools/overlay_check.py).
 EAGLE_MAX_ROTATIONS = {'front': 180, 'right': 180}
+#: Raven (model JMK7): one camera, mounted on its side.  The bag keeps its photos lying down (4000 x 3000), turned a
+#: quarter clockwise from the upright picture (3000 x 4000) calib.json describes.  Found the same way.
+RAVEN_ROTATIONS = {'front': 90}
 #: a photo taken this long before or after the laser hit a spot counts half for that spot
 PHOTO_TIME_SCALE_S = 1.0
 LOAD_BLOCK = 1 << 20        # points read at a time
@@ -57,12 +61,28 @@ def extract_frames(image_bags, output_dir, cameras=CAMERAS):
     return frames
 
 
+def scanner_cameras(calib_json):
+    """(cameras, image rotations) of the scanner that wrote this calib.json."""
+    data = json.loads(Path(calib_json).read_text(encoding="utf-8"))
+    info, placed = data.get('camera_info') or {}, data.get('out_put') or {}
+    cameras = tuple(camera for camera in CAMERAS if camera in info and camera in placed)
+    if cameras == CAMERAS:
+        return CAMERAS, EAGLE_MAX_ROTATIONS
+    if cameras == ('front',) and 0 < info['front'].get('image_width', 0) < info['front'].get('image_height', 0):
+        return cameras, RAVEN_ROTATIONS
+    model = (data.get('device') or {}).get('model') or 'unknown model'
+    raise ValueError(f'This scanner ({model}, cameras: {", ".join(cameras) or "none"}) is not supported yet: '
+                     'only the Eagle Max with four cameras and the Raven with one')
+
+
 def load_calibration(calib_json, cameras=CAMERAS, rotations=None, image_size=(4000, 3000)):
     """Return {camera: (12 colorizer parameters, R_cam_lidar, t_cam_lidar)}.
 
     ``rotations`` maps a camera to 180 when its bag frames are stored upside down
-    relative to the image the factory calibration describes.  A half turn about the
-    optical axis negates camera x and y and mirrors the principal point.
+    relative to the image the factory calibration describes, and to 90 when they are
+    stored turned a quarter clockwise.  A half turn about the optical axis negates
+    camera x and y and mirrors the principal point; a quarter turn swaps the axes.
+    ``image_size`` is that of the stored frames.
     """
     rotations = rotations or {}
     data = json.loads(Path(calib_json).read_text(encoding="utf-8"))
@@ -82,8 +102,13 @@ def load_calibration(calib_json, cameras=CAMERAS, rotations=None, image_size=(40
             flip = np.diag([-1.0, -1.0, 1.0])
             R, t = flip @ R, flip @ t
             params[2], params[3] = image_size[0] - 1 - params[2], image_size[1] - 1 - params[3]
+        elif turn == 90:
+            quarter = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+            R, t = quarter @ R, quarter @ t
+            params[0], params[1] = params[1], params[0]
+            params[2], params[3] = image_size[0] - 1 - params[3], params[2]
         elif turn != 0:
-            raise ValueError(f'{camera}: only 0 and 180 degree image rotations are supported')
+            raise ValueError(f'{camera}: only 0, 90 and 180 degree image rotations are supported')
         result[camera] = (np.asarray(params, dtype=np.float64), R, t)
     return result
 
@@ -159,16 +184,19 @@ def write_ply(path, points, rgb):
         vertex.tofile(stream)
 
 
-def colorize(slam_dir, image_bags, calib_json, output_dir, cameras=CAMERAS, time_window=None,
-             time_offset=None, stride=1, trajectory_name=None, rotations=EAGLE_MAX_ROTATIONS, log=None):
+def colorize(slam_dir, image_bags, calib_json, output_dir, cameras=None, time_window=None,
+             time_offset=None, stride=1, trajectory_name=None, rotations=None, log=None):
     """Colorize slam_dir/pcd/all_raw_points.pcd; returns a report dict.
 
+    cameras, rotations: None takes both from calib.json, see scanner_cameras.
     time_offset: seconds from a frame's time stamp to the photo; None measures it per camera.
     """
     from raven_app import eagle_photos
     from raven_app.time_gating import DEFAULT_TIME_WINDOW_S, point_scan_times
     from raven_app.vulkan_engine import _photo_key, colorize_scan, colorize_views
     log = log or (lambda message: None)
+    if cameras is None:
+        cameras, rotations = scanner_cameras(calib_json)
     slam_dir, output_dir = Path(slam_dir), Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     report, clock = {}, time.perf_counter()
@@ -190,10 +218,11 @@ def colorize(slam_dir, image_bags, calib_json, output_dir, cameras=CAMERAS, time
     lap('load')
     if time_offset is None:
         log('Checking the camera clocks')
-        time_offset, found = {camera: eagle_photos.FRAME_S for camera in cameras}, {}
+        usual = 0.0 if rotations == RAVEN_ROTATIONS else eagle_photos.FRAME_S
+        time_offset, found = {camera: usual for camera in cameras}, {}
         if point_times is not None:
             time_offset, found = eagle_photos.camera_clock(frames, calibration, trajectory, points, point_times,
-                                                           output_dir / 'images', log=log)
+                                                           output_dir / 'images', log=log, usual=usual)
         report['camera_clock_ms'] = {camera: round(1000 * offset) for camera, offset in time_offset.items()}
         report['camera_clock_found'] = found
         lap('clock')

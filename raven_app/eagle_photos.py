@@ -4,10 +4,10 @@
     camera_clock(...)                  seconds to add to each camera's time stamps
     compare_photos(...)                per photo, a brightness correction and the parts not to be trusted
 
-The scanner stamps its photos early: by one camera frame (91 ms), on some recordings by none or two
+The Eagle stamps its photos early: by one camera frame (91 ms), on some recordings by none or two
 for one of the cameras.  At walking pace that misplaces colours by 10 to 20 cm.  The offset is not
 recorded anywhere, so it is measured: with the right one, photos taken a moment apart show the same
-picture at the same laser points.
+picture at the same laser points.  The Raven's stamps are right: 2 ms on the first scan measured.
 
 The cameras also expose independently, the rear one often twice as bright as the others, which
 speckles every wall that two of them saw.
@@ -112,10 +112,14 @@ def _clock_photos(frames, trajectory):
     return [(t, min(t + block, end)) for t in chosen]
 
 
-def camera_clock(frames, calibration, trajectory, points, point_times, images_dir, image_size=(4000, 3000), log=None):
-    """{camera: seconds to add to its time stamps}, measured from the photos; {camera: how it was found}."""
+def camera_clock(frames, calibration, trajectory, points, point_times, images_dir, image_size=(4000, 3000), log=None,
+                 usual=FRAME_S):
+    """{camera: seconds to add to its time stamps}, measured from the photos; {camera: how it was found}.
+
+    usual: the offset to use where the photos do not tell.
+    """
     log = log or (lambda message: None)
-    offsets, how = {camera: FRAME_S for camera in frames}, {camera: 'usual offset' for camera in frames}
+    offsets, how = {camera: usual for camera in frames}, {camera: 'usual offset' for camera in frames}
     if not any(frames.values()):
         return offsets, how
     blocks = _clock_photos(frames, trajectory)

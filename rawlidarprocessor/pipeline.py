@@ -1,4 +1,4 @@
-"""Capture folder -> SLAM -> colour -> exported point clouds.
+"""Capture folder, or a scan on a Raven's SD card -> SLAM -> colour -> exported point clouds.
 
     run(capture_dir, output_dir, settings, progress=None, cancel=None, gate=None) -> report dict
 
@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import settings as settings_module
+from . import raven_card, settings as settings_module
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGES = ('slam', 'loop_closure', 'color', 'export')
@@ -38,6 +38,15 @@ FORMAT_BYTES = {'e57': 27, 'rcs': 12, 'las': 26, 'ply': 27, 'pcd': 16, 'pts': 36
 NORMALS_BYTES = {'e57': 12, 'rcs': 0, 'las': 12, 'ply': 12, 'pcd': 12, 'pts': 24, 'xyz': 24}
 
 
+#: how far from the scanner points are kept, when the scanner's own file in FAST-LIVO2/config does not say
+MAP_RANGE_M = 70
+
+
+#: colour time window of a Raven scan, unless the setting was changed. Its one camera sees a surface the laser passed
+#: only when the walk turns that way: 6 s coloured 76% of the points of a 5-minute scan, 20 s 96%
+RAVEN_TIME_WINDOW_S = 20.0
+
+
 class PipelineError(Exception):
     """A problem the user can act on; the message is shown as is."""
 
@@ -52,16 +61,52 @@ class Capture:
     lidar_bags: list
     image_bags: list     # long scans are split over several
     calibration: Path
+    on_card: object = None  # the raven_card.Scan while the capture is still on the scanner's card (its bags are not Paths)
+    copied: int = 0         # bytes a copy from the card takes in the work folder
 
     @property
     def name(self):
         return self.folder.name
 
+    @property
+    def scanner(self):
+        """'Raven' or 'Eagle', for messages."""
+        if self.on_card:
+            return 'Raven'
+        try:
+            cameras = json.loads(self.calibration.read_text(encoding='utf-8')).get('camera_info') or {}
+        except (OSError, ValueError, AttributeError):
+            return 'Eagle'
+        return 'Raven' if set(cameras) == {'front'} else 'Eagle'
+
+
+def is_folder(path):
+    """True for a folder and for a place on a Raven's card, which Windows itself cannot open."""
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return raven_card.is_card(path)
+
+
+def bag_bytes(bags):
+    return sum(bag.size if isinstance(bag, raven_card.File) else bag.stat().st_size for bag in bags)
+
 
 def find_capture(folder):
     """The scanner's capture folder: LIDAR_*.bag, IMAGE_*.bag and calibration/calib.json."""
     folder = Path(folder)
-    if not folder.is_dir():
+    if raven_card.is_card(folder):
+        try:
+            scan = raven_card.find_scan(folder)
+            problem = scan.problem()
+        except raven_card.CardError as error:
+            raise PipelineError(str(error)) from error
+        if problem:
+            raise PipelineError(problem)
+        return Capture(folder, scan.bags('LIDAR'), scan.bags('IMAGE'), None, scan, scan.size)
+    if not is_folder(folder):
+        if os.name == 'nt' and folder.parent.name == 'data' and folder.parent.parent == Path(folder.anchor):
+            raise PipelineError(f'{folder.name} was on a Raven card in {folder.drive} that is not in the reader now')
         raise PipelineError(f'Not a folder: {folder}')
     def part(path):  # ..._2.bag before ..._10.bag
         return [int(piece) if piece.isdigit() else -1 for piece in path.stem.split('_')], path.name
@@ -70,7 +115,7 @@ def find_capture(folder):
     missing = [name for name, found in (('LIDAR_*.bag', lidar), ('IMAGE_*.bag', image),
                                         ('calibration/calib.json', calibration.is_file())) if not found]
     if missing:
-        raise PipelineError(f'{folder.name} is not an Eagle capture folder: missing {", ".join(missing)}')
+        raise PipelineError(f'{folder.name} is not an Eagle or Raven capture folder: missing {", ".join(missing)}')
     return Capture(folder, lidar, image, calibration)
 
 
@@ -89,7 +134,7 @@ def space_needed(capture, settings, clean_up, points):
     if not settings['thin_spacing_cm']:  # thinning can make the files many times smaller
         each += CLOUD_BYTES * clean_up + sum(FORMAT_BYTES[ext] + NORMALS_BYTES[ext] * bool(settings['normals'])
                                              for ext in FORMAT_BYTES if settings['formats'].get(ext))
-    return sum(bag.stat().st_size for bag in capture.image_bags) + points * each
+    return capture.copied + bag_bytes(capture.image_bags) + points * each
 
 
 def check_space(capture, output_dir, settings, clean_up, slam_dir=None):
@@ -98,7 +143,7 @@ def check_space(capture, output_dir, settings, clean_up, slam_dir=None):
     Before the map is built the number of points is a guess, a low one, from the size of the capture.
     """
     if slam_dir is None:
-        points = sum(bag.stat().st_size for bag in capture.lidar_bags) / LIDAR_BAG_BYTES
+        points = bag_bytes(capture.lidar_bags) / LIDAR_BAG_BYTES
     else:
         points = (slam_dir / 'pcd' / 'all_raw_points.pcd').stat().st_size / MAP_BYTES
     earlier = [output_dir / f'{capture.name}.{ext}' for ext in FORMAT_BYTES]  # reused or overwritten
@@ -130,6 +175,36 @@ def _run(command, log_path, cancel, on_line=None):
                 process.wait()
 
 
+def copied_scan(name, output_dir):
+    """Where a scan from a Raven's card is kept while it is processed, and with the working files afterwards."""
+    return Path(output_dir) / f'{name}.work' / 'scan' / name
+
+
+def _copy_from_card(capture, output_dir, step, cancel):
+    """Copy the scan off the card, so that the card is needed for a minute and not for the whole run."""
+    folder = copied_scan(capture.name, output_dir)
+    place, started = folder.parent, time.perf_counter()
+    if not capture.on_card.copied_to(place):
+        unfinished = place.with_name('scan.part')
+        shutil.rmtree(place, ignore_errors=True)
+        shown = [None]
+
+        def progress(done, total):
+            if shown[0] != done * 100 // total:
+                shown[0] = done * 100 // total
+                step('slam', done / total, f'Copying the scan from the card, {shown[0]}%')
+        try:
+            capture.on_card.copy(unfinished, progress, cancel.is_set if cancel is not None else None)
+        except raven_card.Stopped:
+            raise Cancelled() from None
+        except raven_card.CardError as error:
+            raise PipelineError(str(error)) from error
+        unfinished.rename(place)
+    copy = find_capture(folder)
+    copy.copied = capture.copied
+    return copy, round(time.perf_counter() - started, 1)
+
+
 def _slam(capture, work, threads, cancel):
     slam_dir = work / 'slam'
     if (slam_dir / 'pcd' / 'all_raw_points.pcd').is_file() and (slam_dir / 'scan_ranges.csv').is_file():
@@ -137,13 +212,16 @@ def _slam(capture, work, threads, cancel):
     if slam_dir.exists():
         shutil.rmtree(slam_dir)  # an interrupted run
     # LiDAR + IMU only, recording which scan every saved point came from.
-    config = (ROOT / 'FAST-LIVO2/config/eagle.yaml').read_text(encoding='utf-8')
-    config, count = re.subn(r'(?m)^pcd_save:\s*$', 'pcd_save:\n  scan_provenance_en: true', config, count=1)
+    from raven_app.bag_io import detect_bag_topics
+    scanner = 'raven' if detect_bag_topics(capture.lidar_bags[:1])['scanner_type'] == 'raven' else 'eagle'
+    config = (ROOT / f'FAST-LIVO2/config/{scanner}.yaml').read_text(encoding='utf-8')
+    extra = '\n  scan_provenance_en: true' + ('' if 'max_range:' in config else f'\n  max_range: {MAP_RANGE_M}')
+    config, count = re.subn(r'(?m)^pcd_save:[ \t]*$', 'pcd_save:' + extra, config, count=1)
     if count != 1:
-        raise PipelineError('eagle.yaml lacks a pcd_save section')
-    prepared = work / 'eagle_lio.yaml'
+        raise PipelineError(f'{scanner}.yaml lacks a pcd_save section')
+    prepared = work / f'{scanner}_lio.yaml'
     prepared.write_text(config.replace('img_en: 1', 'img_en: 0'), encoding='utf-8')
-    command = [sys.executable, str(ROOT / 'lidarcamera360.py'), '--headless', 'slam', '--scanner', 'eagle', '--lio',
+    command = [sys.executable, str(ROOT / 'lidarcamera360.py'), '--headless', 'slam', '--scanner', scanner, '--lio',
                '--config', str(prepared), '--output', str(slam_dir), '--threads', str(threads or os.cpu_count() or 4),
                '--bag', *map(str, capture.lidar_bags)]
     started = time.perf_counter()
@@ -229,7 +307,12 @@ def export(cloud, output_dir, name, settings, progress=None, cancel=None, log_pa
 def run(capture_dir, output_dir, settings=None, progress=None, cancel=None, gate=None):
     """Process one capture; returns the report also written to OUTPUT/<name>.report.json."""
     settings = settings or settings_module.load()
-    capture = find_capture(capture_dir)
+    copied = copied_scan(Path(capture_dir).name, output_dir)
+    if copied.is_dir() and not is_folder(capture_dir):  # the card is out, but an earlier run kept its copy
+        capture = find_capture(copied)
+        capture.copied = sum(path.stat().st_size for path in copied.rglob('*') if path.is_file())
+    else:
+        capture = find_capture(capture_dir)
     if settings['color_source'] != 'eagle':
         raise PipelineError('Colouring from Insta360 video is not available yet; choose the built-in cameras')
     if not any(settings['formats'].get(ext) for ext in settings_module.FORMATS):
@@ -258,7 +341,12 @@ def run(capture_dir, output_dir, settings=None, progress=None, cancel=None, gate
     started = time.perf_counter()
     report = {'capture': capture.name, 'settings': {k: v for k, v in settings.items() if not k.startswith('last_')}}
     wait_for('slam')
-    step('slam', None, 'Reading the LiDAR bag')
+    message = 'Reading the LiDAR bag'
+    if capture.on_card:
+        capture, report['copy_seconds'] = _copy_from_card(capture, output_dir, step, cancel)
+        message = 'Reading the LiDAR bag. The scan is copied: this card can be taken out'
+    report['scanner'] = capture.scanner
+    step('slam', None, message)
     slam_dir, seconds = _slam(capture, work, settings['threads'], cancel)
     report['slam_seconds'] = seconds
     step('slam', 1.0, 'Reused the earlier map' if seconds is None else 'Map built')
@@ -273,8 +361,11 @@ def run(capture_dir, output_dir, settings=None, progress=None, cancel=None, gate
     wait_for('color')
     step('color', None, 'Extracting camera frames')
     from raven_app.eagle_cameras import colorize
+    window = settings['time_window_s']
+    if capture.scanner == 'Raven' and window == settings_module.DEFAULTS['time_window_s']:
+        window = RAVEN_TIME_WINDOW_S
     color = colorize(cloud_dir, capture.image_bags, capture.calibration, work,
-                     time_window=settings['time_window_s'] or None, log=lambda message: step('color', None, message))
+                     time_window=window or None, log=lambda message: step('color', None, message))
     report['color'] = {k: v for k, v in color.items() if k != 'output'}
     step('color', 1.0, f'{color["colored_fraction"]:.0%} of points coloured')
 

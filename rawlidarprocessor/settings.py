@@ -43,7 +43,8 @@ DEFAULTS = {
     'noise_filter': 'off',      # drop stray points: off, light, standard or strong (see refine.py)
     'thin_spacing_cm': 0.0,     # 0 = keep every point; else one point per cube this size (see refine.py)
     'smooth': 'off',            # move points onto their local surface: off, gentle, standard or strong
-    'time_window_s': 6.0,       # a point takes colour only from frames this close to when it was scanned
+    'time_window_s': 6.0,       # a point takes colour only from frames this close to when it was scanned;
+                                # left at 6, a Raven scan uses 20 (see pipeline.RAVEN_TIME_WINDOW_S)
     'threads': 0,               # 0 = all cores
     'keep_work_files': True,    # SLAM output and the intermediate coloured cloud, for fast re-export
     'batch_jobs': 0,            # several captures: 0 = automatic, 1 = one at a time, N = up to N at once

@@ -12,7 +12,7 @@ import time
 import traceback
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QThread, QTimer, QUrl, Qt, pyqtSignal
+from PyQt6.QtCore import QDateTime, QEvent, QLocale, QThread, QTimer, QUrl, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QBrush, QColor, QDesktopServices, QKeySequence, QPalette
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from . import APP_NAME, __version__, batch, pipeline, settings as settings_module
+from . import APP_NAME, __version__, batch, pipeline, raven_card, settings as settings_module
 
 STEAM_LABELS = {'off': 'Off: keep every point', 'gentle': 'Gentle: most of it, safer for wires',
                 'standard': 'Standard: nearly all of it'}
@@ -103,6 +103,11 @@ def capture_fraction(state, stage, fraction):
     return min(1.0, done + STAGE_WEIGHTS[stage] * within)
 
 
+def when(seconds):
+    """A Unix time as this computer writes dates."""
+    return QLocale.system().toString(QDateTime.fromSecsSinceEpoch(int(seconds)), QLocale.FormatType.ShortFormat)
+
+
 def default_output_for(capture_dir):
     """An 'output' folder next to the capture, shared by all captures in that place."""
     return str(Path(capture_dir).parent / 'output')
@@ -160,6 +165,42 @@ class BatchWorker(QThread):
             self.completed.emit(report)
 
 
+class CardDialog(QDialog):
+    """Which of the scans on a Raven's card to process; the newest is ticked."""
+
+    def __init__(self, scans, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Scans on the Raven card')
+        self.scans = scans
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel('Tick the scans to process:'))
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(['Scan', 'Recorded', 'Length', 'Size'])
+        self.tree.setRootIsDecorated(False)
+        for index, scan in enumerate(scans):
+            item = QTreeWidgetItem([scan.name, when(scan.recorded),
+                                    format_elapsed(scan.seconds) if scan.seconds is not None else '', human_size(scan.size)])
+            item.setCheckState(0, Qt.CheckState.Unchecked if index else Qt.CheckState.Checked)
+            self.tree.addTopLevelItem(item)
+        for column in range(4):
+            self.tree.resizeColumnToContents(column)
+        layout.addWidget(self.tree)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Use these scans')
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        self.tree.itemChanged.connect(self._update_ok)
+        self.resize(560, 320)
+
+    def chosen(self):
+        return [scan for index, scan in enumerate(self.scans)
+                if self.tree.topLevelItem(index).checkState(0) == Qt.CheckState.Checked]
+
+    def _update_ok(self):
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.chosen()))
+
+
 class SettingsDialog(QDialog):
     """The less-used settings; every change is applied and saved at once."""
 
@@ -187,7 +228,9 @@ class SettingsDialog(QDialog):
         self.time_window.setSuffix(' s')
         self.time_window.setSpecialValueText('Off (any frame)')
         self.time_window.setToolTip('A point takes colour only from camera frames taken this close to when it '
-                                    'was scanned, so people walking by do not paint the walls.')
+                                    'was scanned, so people walking by do not paint the walls. Left at 6 s, a Raven scan '
+                                    'uses 20 s: with one camera instead of four, many surfaces are photographed later '
+                                    'than they are scanned. That takes about a minute longer for a 5-minute scan.')
 
         form.addRow(self.normals)
         form.addRow(self.loop_closure)
@@ -251,6 +294,8 @@ class SettingsDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
+    cards_seen = pyqtSignal(object)    # [(raven_card.Card, [Scan, ...])] in the card readers, from look_for_cards
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f'{APP_NAME} {__version__}')
@@ -262,6 +307,8 @@ class MainWindow(QMainWindow):
         self.queue = []                # several captures: [{'folder', 'problem', 'state', 'stage', ...}]
         self.batch_report = None
         self.output_follows_capture = not self.settings['last_output_dir']
+        self.output_chosen = False     # the output folder was picked or used since the window opened
+        self.cards, self.card_roots, self.looking = [], set(), False
         self.last_report = None
         self.close_when_stopped = False
         self.fitted = False            # set once the window has been fitted to the screen it opened on
@@ -285,7 +332,8 @@ class MainWindow(QMainWindow):
         folders = QGroupBox('Folders')
         grid = QGridLayout(folders)
         self.capture_edit = QLineEdit()
-        self.capture_edit.setPlaceholderText('Drop a capture folder here (or several, or a folder of captures)')
+        self.capture_edit.setPlaceholderText('Drop a capture folder here (or several, or a folder of captures)' +
+                                             (', or put in a Raven card' if sys.platform == 'win32' else ''))
         self.capture_button = QPushButton('Choose…')
         self.add_button = QPushButton('Add…')
         self.add_button.setToolTip('Add another capture, or a folder holding several captures, to process them '
@@ -312,6 +360,24 @@ class MainWindow(QMainWindow):
         self.queue_box.hide()
         self.capture_status = QLabel()
         self.capture_status.setWordWrap(True)
+        # A Raven's card (added on Windows 2026-12-30): shown only while one is in a card reader, see raven_card.py
+        self.card_label = QLabel()
+        self.card_label.setWordWrap(True)
+        self.card_button = QPushButton('Use scans…')
+        self.card_row = QWidget()
+        card_layout = QHBoxLayout(self.card_row)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.addWidget(self.card_label, 1)
+        card_layout.addWidget(self.card_button)
+        for widget in (self.card_row, self.card_label, self.card_button):
+            widget.setToolTip(
+                '<b>Scans on a Raven card</b><br>Processes scans straight from the SD card of a 3DMakerPro Raven. '
+                'Windows cannot read that card (it is in a Linux format) and offers to format it: choose Cancel, '
+                'formatting erases the scans.<br><br>The row shows up by itself when a card is in a card reader. '
+                'Nothing on the card is changed.<br><br><b>Start</b> first copies the scan to the working files in the '
+                'output folder, about 20 seconds for a 5-minute scan (3 GB). After that the card can be taken out. The '
+                'copy stays there as long as the other working files do (More settings…).')
+        self.card_row.hide()
         self.output_edit = QLineEdit()
         self.output_edit.setPlaceholderText('Where the point clouds go')
         self.output_button = QPushButton('Choose…')
@@ -325,9 +391,10 @@ class MainWindow(QMainWindow):
         side.addStretch(1)
         grid.addLayout(side, 0, 2)
         grid.addWidget(self.capture_status, 1, 1, 1, 2)
-        grid.addWidget(QLabel('Output:'), 2, 0)
-        grid.addWidget(self.output_edit, 2, 1)
-        grid.addWidget(self.output_button, 2, 2)
+        grid.addWidget(self.card_row, 2, 1, 1, 2)
+        grid.addWidget(QLabel('Output:'), 3, 0)
+        grid.addWidget(self.output_edit, 3, 1)
+        grid.addWidget(self.output_button, 3, 2)
         layout.addWidget(folders)
 
         # --- formats -----------------------------------------------------------------------------
@@ -516,6 +583,12 @@ class MainWindow(QMainWindow):
         self.timer.setInterval(500)
         self.timer.timeout.connect(self._tick)
 
+        self.card_timer = QTimer(self)  # runs while the window is shown
+        self.card_timer.setInterval(3000)
+        self.card_timer.timeout.connect(self.look_for_cards)
+        self.cards_seen.connect(self.on_cards)
+        self.card_button.clicked.connect(self.choose_from_card)
+
         self.capture_button.clicked.connect(self.choose_capture)
         self.add_button.clicked.connect(self.choose_more)
         self.remove_button.clicked.connect(self.remove_selected)
@@ -564,6 +637,9 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         if not self.fitted:
             self.fitted = True
+            if sys.platform == 'win32':
+                self.look_for_cards()
+                self.card_timer.start()
             QTimer.singleShot(0, self.fit_to_screen)  # the title bar has its size only once the window is up
 
     def fit_to_screen(self):
@@ -603,7 +679,10 @@ class MainWindow(QMainWindow):
         quit_action.setMenuRole(QAction.MenuRole.QuitRole)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
-        for action in (choose_capture, add_captures, choose_output, None, settings_action, self.restore_action, None, quit_action):
+        from_card = QAction('Scans on a Raven card…', self)
+        from_card.triggered.connect(self.choose_from_card)
+        from_card.setVisible(sys.platform == 'win32')
+        for action in (choose_capture, add_captures, from_card, choose_output, None, settings_action, self.restore_action, None, quit_action):
             if action is None:
                 file_menu.addSeparator()
             else:
@@ -617,7 +696,7 @@ class MainWindow(QMainWindow):
     def show_about(self):
         QMessageBox.about(self, f'About {APP_NAME}',
                           f'<h3>{APP_NAME} {__version__}</h3>'
-                          '<p>Turns a raw 3DMakerPro Eagle capture folder (LIDAR and IMAGE bags plus '
+                          '<p>Turns a raw 3DMakerPro Eagle or Raven capture folder (LIDAR and IMAGE bags plus '
                           'calibration) into coloured point clouds: E57, RCS, LAS, PLY, PCD, PTS and XYZ.</p>'
                           '<p>Built on the open-source LidarCamera360 project (MIT licence).</p>')
 
@@ -688,10 +767,94 @@ class MainWindow(QMainWindow):
             self.set_capture(folder)
 
     def choose_output(self):
-        start = self.output_edit.text() or str(Path.home())
+        start = self.output_edit.text() or self.settings['last_output_dir'] or str(Path.home())
         folder = QFileDialog.getExistingDirectory(self, 'Choose the output folder', start)
         if folder:
             self.set_output(folder, chosen=True)
+            self.output_chosen = True
+
+    # --- a Raven's card --------------------------------------------------------------------------
+    def look_for_cards(self):
+        """See what the card readers hold, on a thread: a slow reader must not freeze the window."""
+        if self.looking or self.worker is not None:
+            return
+        self.looking = True
+        known = {(card.root, card.stamp): scans for card, scans in self.cards}
+
+        def look():
+            found = []
+            try:
+                for card in raven_card.cards():
+                    try:
+                        scans = known.get((card.root, card.stamp))
+                        found.append((card, card.scans() if scans is None else scans))
+                    except raven_card.CardError:
+                        pass                    # taken out while it was read
+            finally:
+                try:
+                    self.cards_seen.emit(found)
+                except RuntimeError:
+                    pass                        # the window is gone
+        threading.Thread(target=look, daemon=True).start()
+
+    def on_cards(self, found):
+        self.looking = False
+        before, now = ([(card.root, card.stamp) for card, _ in cards] for cards in (self.cards, found))
+        self.cards = found
+        if before == now or self.worker is not None:
+            return
+        self.card_roots.update(card.root for card, _ in found)
+        lines = []
+        for card, scans in found:
+            text = f'Raven card in {card.root[:2]} '
+            if not scans:
+                text += 'No scans on it'
+            else:
+                text += f'{len(scans)} scan{"s, the newest" if len(scans) > 1 else ","} recorded {when(scans[0].recorded)}'
+            lines.append(text if card.shut_down else f'{text}. {raven_card.NOT_SHUT_DOWN}')
+        self.card_label.setText('\n'.join(lines))
+        self.card_label.setStyleSheet('' if all(card.shut_down for card, _ in found) else 'color: #b8860b;')
+        self.card_button.setEnabled(any(scans for _, scans in found))
+        self.card_row.setVisible(bool(found))
+        # what was chosen from a card may have gone, or be back
+        if self.queue:
+            for entry in self.queue:
+                if self._from_card(entry['folder']) and entry['state'] in ('queued', 'problem'):
+                    entry['problem'] = batch.check(entry['folder'])
+                    entry.update(state='problem' if entry['problem'] else 'queued', message=entry['problem'] or '')
+            self._refresh_queue()
+            self._update_start_enabled()
+        elif self._from_card(self.capture_edit.text().strip()):
+            self.set_capture(self.capture_edit.text(), save=False, expand=False)
+
+    def _from_card(self, path):
+        """True for a path on a Raven card, also when that card has been taken out again."""
+        return bool(path) and (os.path.splitdrive(path)[0].upper() + '\\' in self.card_roots or raven_card.is_card(path))
+
+    def choose_from_card(self):
+        scans = [scan for _, scans in self.cards for scan in scans]
+        if not scans:
+            QMessageBox.information(self, APP_NAME, 'No Raven card with scans found. Put the card in a card reader and wait a '
+                                                    'few seconds. If Windows offers to format it, choose Cancel.')
+            return
+        if len(scans) > 1:
+            dialog = CardDialog(scans, self)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            scans = dialog.chosen()
+        self.use_from_card(scans)
+
+    def use_from_card(self, scans):
+        """Take scans from a card as the captures to process, the oldest first.
+
+        There is no folder next to them for the results, and the last one used may belong to another place,
+        so the first time the output folder is asked for.
+        """
+        if not self.output_chosen:
+            self.output_edit.clear()
+        self.set_queue([scan.path for scan in reversed(scans)])
+        if not self.output_edit.text().strip():
+            self.choose_output()
 
     def choose_more(self):
         start = self.output_edit.text() if not self.queue and not self.capture_edit.text() else \
@@ -748,9 +911,10 @@ class MainWindow(QMainWindow):
         self.capture = None
         self.capture_edit.setText('')
         self._show_queue(True)
+        from_card = any(self._from_card(folder) for folder in folders)  # not there any more at the next start
         if save:
-            self.set_setting('last_capture_dirs', folders)
-        if self.output_follows_capture or not self.output_edit.text().strip():
+            self.set_setting('last_capture_dirs', [] if from_card else folders)
+        if not from_card and (self.output_follows_capture or not self.output_edit.text().strip()):
             first_good = next((entry['folder'] for entry in self.queue if not entry['problem']), folders[0])
             self.set_output(default_output_for(first_good), chosen=False)
         self._refresh_queue()
@@ -848,11 +1012,11 @@ class MainWindow(QMainWindow):
             else:
                 bags = len(self.capture.lidar_bags)
                 self._show_capture_status(
-                    f'Eagle capture {self.capture.name}: {bags} LiDAR bag{"s" if bags != 1 else ""}, '
+                    f'{self.capture.scanner} capture {self.capture.name}{" on the card" if self.capture.on_card else ""}: {bags} LiDAR bag{"s" if bags != 1 else ""}, '
                     'camera bag and calibration found', True)
-                if save:
+                if save and not self.capture.on_card:
                     self.set_setting('last_capture_dir', str(self.capture.folder))
-                if self.output_follows_capture or not self.output_edit.text().strip():
+                if not self.capture.on_card and (self.output_follows_capture or not self.output_edit.text().strip()):
                     self.set_output(default_output_for(self.capture.folder), chosen=False)
         self._update_start_enabled()
 
@@ -861,6 +1025,7 @@ class MainWindow(QMainWindow):
         self.output_edit.setText(folder)
         if chosen:
             self.output_follows_capture = False
+            self.output_chosen = self.output_chosen or (bool(folder) and folder != self.settings['last_output_dir'])
         if folder:
             self.set_setting('last_output_dir', folder)
         self._update_start_enabled()
@@ -921,7 +1086,7 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(ready)
 
     def _set_inputs_enabled(self, enabled):
-        for widget in (self.capture_edit, self.capture_button, self.add_button, self.output_edit, self.output_button,
+        for widget in (self.capture_edit, self.capture_button, self.add_button, self.card_button, self.output_edit, self.output_button,
                        self.units_combo, self.origin_combo, self.color_combo, self.level_floor_box,
                        self.square_walls_box, self.steam_combo, self.moving_combo, self.noise_combo,
                        self.thin_combo, self.smooth_combo, self.settings_button,
@@ -966,6 +1131,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, 'Choose an output folder first.')
             return
         self.set_output(output, chosen=not self.output_follows_capture)
+        self.output_chosen = True
         self.results_tree.clear()
         self.reveal_button.setEnabled(False)
         self.last_report = None
@@ -1013,6 +1179,7 @@ class MainWindow(QMainWindow):
         if not runnable:
             self._refresh_queue()
             return
+        self.output_chosen = True
         self.batch_entries = runnable
         self.current_stage = None
         self.batch_report = None
@@ -1268,6 +1435,7 @@ class MainWindow(QMainWindow):
                 self.cancel()
             event.ignore()   # closes from on_worker_finished once the worker has stopped
             return
+        self.card_timer.stop()
         self.settings_dialog.close()
         event.accept()
 
